@@ -23,7 +23,7 @@
 | 角色 / 功能 | 移动键 | 射击 / 触发键 |
 | :--- | :--- | :--- |
 | **玩家 1（蓝方）** | `W` `A` `S` `D`（支持双键斜向） | `J` |
-| **玩家 2（红方，双人同屏）** | `↑` `↓` `←` `→` | `Enter` 或小键盘 `0` |
+| **玩家 2（红方，双人同屏）** | `↑` `↓` `←` `→` | `Enter` / 小键盘 `0` / `/` / 右 `Shift` |
 | **暂停 / 继续** | — | `P` 或 `ESC` |
 | **静音切换** | — | `M` |
 
@@ -33,9 +33,17 @@
 
 - **JDK 版本**：JDK 17+（零第三方依赖，无需 Maven / Gradle / MySQL / JavaFX）
 - **图形界面**：`javax.swing` + `java.awt.Graphics2D`（60 FPS 固定步长主循环 + 抗锯齿矢量渲染）
-- **快速运行**（工程脚手架初始化后可用）：
+- **快速运行**（支持 Linux/macOS Bash 与 Windows PowerShell 双平台；地图优先加载外部 `resources/maps/*.txt`，缺失时自动回退至 JAR 内置默认地图）：
+
+```bash
+# Linux / macOS
+./scripts/build.sh
+./scripts/run.sh
+./scripts/package.sh
+```
 
 ```powershell
+# Windows PowerShell 5.1
 # 编译主程序与测试
 .\scripts\build.ps1
 
@@ -57,7 +65,7 @@
 ├── README.md                           # 项目说明文档（给人读）
 ├── docs/                               # 系统架构设计书、类图与课设报告素材
 ├── resources/maps/                     # 纯文本战术地图配置 (.txt)
-├── scripts/                            # Windows PowerShell 编译/运行/打包脚本
+├── scripts/                            # 跨平台编译/运行/打包脚本 (.sh & .ps1)
 └── src/
     ├── main/java/com/tankarena/
     │   ├── TankArenaApplication.java   # 程序入口

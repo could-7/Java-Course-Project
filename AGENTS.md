@@ -3,21 +3,45 @@
 Instructions for AI coding agents working in this repository (`Tactical Tank Arena`, Java 17 Swing/Java2D).
 For human-oriented project overview and gameplay details, see `README.md`.
 
-## 1. Environment & Commands (Windows PowerShell 5.1)
+## 1. Environment & Commands (Cross-Platform: Linux/macOS Bash & Windows PowerShell 5.1)
 
 - **JDK**: Pure **JDK 17** (`javac`, `java`, `jar`). No Maven, no Gradle, no external JARs.
-- **Shell**: Windows PowerShell 5.1 — never use bash `&&`/`||` chaining; use `;` and check `$LASTEXITCODE`.
-- **Compile** (once `scripts/build.ps1` exists, prefer running it):
+- **Shells**: Maintain parity between `.sh` (Linux/macOS Bash) and `.ps1` (Windows PowerShell 5.1). For any `.ps1` script, avoid bash `&&`/`||` chaining; use `;` and check `$LASTEXITCODE`.
+- **Compile**:
+  ```bash
+  # Linux / macOS
+  ./scripts/build.sh
+  ```
   ```powershell
+  # Windows PowerShell 5.1
   .\scripts\build.ps1
   ```
-- **Run Tests** (pure Java assertions, zero test-framework dependencies):
+- **Run Tests** (pure Java assertions, zero test-framework dependencies; note classpath separator `:` on Linux/macOS vs `;` on Windows):
+  ```bash
+  # Linux / macOS
+  java -ea -cp out/main:out/test com.tankarena.TestRunner
+  ```
   ```powershell
+  # Windows PowerShell 5.1
   java -ea -cp out/main;out/test com.tankarena.TestRunner
   ```
 - **Run App**:
+  ```bash
+  # Linux / macOS
+  ./scripts/run.sh
+  ```
   ```powershell
+  # Windows PowerShell 5.1
   .\scripts\run.ps1
+  ```
+- **Package Executable JAR**:
+  ```bash
+  # Linux / macOS
+  ./scripts/package.sh
+  ```
+  ```powershell
+  # Windows PowerShell 5.1
+  .\scripts\package.ps1
   ```
 
 ## 2. Hard Constraints (Course Grading Red Lines — Zero Tolerance)
@@ -39,6 +63,11 @@ For human-oriented project overview and gameplay details, see `README.md`.
 - `engine` / `PhysicsEngine` communicates collisions, bounces, hits, and pickups via `event` (`GameEventBus` / `GameEventListener`), never by directly calling `ui` or `audio`.
 - Persistence MUST go through `ScoreRepository` interface (default: `FileScoreRepository`).
 
+### Cross-Module Contracts
+- **`ui` → `controller` Input Decoupling**: `ui` translates Swing `KeyEvent` / `KeyBindings` into framework-agnostic input state (e.g., boolean flags or a plain `InputState` DTO) and passes it to `PlayerController`. `controller` must never import AWT/Swing classes.
+- **Dual-Stage Map Loading**: The `map` loader checks external `resources/maps/*.txt` first (allowing custom maps without recompiling) and automatically falls back to classpath/JAR-bundled default maps so double-clicked executable JARs run regardless of working directory.
+- **Conflict-Free Test Organization**: Split test cases into per-module suites (`EngineTests`, `AiMapTests`, `UiStorageTests`). `TestRunner` only delegates to those three entry points to minimize merge conflicts during parallel work.
+
 ### Package Ownership (Multi-Agent / 3-Person Parallel Work)
 Only modify packages assigned to your current task. Do not break public contract signatures without explicit coordination.
 
@@ -54,7 +83,7 @@ Only modify packages assigned to your current task. Do not break public contract
 
 ## 4. Core Gameplay Invariants (Do Not Drift)
 
-- **Movement**: 8-direction normalized `WASD` (P1) / Arrow keys (P2), smooth turret angle interpolation; shoot via `J` (P1) / `Enter` or Numpad `0` (P2); `P`/`ESC` pause, `M` mute.
+- **Movement**: 8-direction normalized `WASD` (P1) / Arrow keys (P2), smooth turret angle interpolation; shoot via `J` (P1) / `Enter`, Numpad `0`, `/`, or Right `Shift` (P2 — fallback keys prevent issues on laptops without numpads and avoid Swing button `Enter` focus conflicts); `P`/`ESC` pause, `M` mute.
 - **Ricochet Physics**: Sub-stepped bullet movement against AABB walls to prevent tunneling; mirror reflection up to 4 bounces (or 5s TTL); record trail vertices for glowing trajectory rendering.
 - **Combat**: 3 HP default, best-of-3 rounds; default enemy-only damage with `GameConfig.selfDamageEnabled` toggle; 3 polymorphic `PowerUp` subclasses (`ShieldPowerUp`, `SpeedBoostPowerUp`, `TripleShotPowerUp`).
 
