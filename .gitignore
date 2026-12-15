@@ -1,2 +1,34 @@
-*.exe
+# Build outputs
+out/
+dist/
+*.class
+*.jar
+*.war
+*.ear
+
+# Runtime data & logs
+data/
+*.log
+hs_err_pid*.log
+replay_pid*.log
+
+# IDEs & editors
+.idea/
+*.iml
+*.ipr
+*.iws
+.vscode/
+.classpath
+.project
+.settings/
+*.swp
+*.swo
+*~
+
+# OS & local environment
+.DS_Store
+Thumbs.db
+Desktop.ini
 *.env
+.env*
+*.exe
