@@ -78,24 +78,17 @@ final class MenuArt {
     }
 
     /**
-     * 绘制绕中心旋转的五角星。
+     * 绘制绕中心旋转的 Gemini 四角星徽彩蛋。
      * @param graphics 目标画布
-     * @param color 五角星颜色
+     * @param color 星徽颜色
      * @param x 中心横坐标
      * @param y 中心纵坐标
      * @param radius 外顶点半径
      * @param angle 旋转角度，单位为弧度
      */
     static void star(Graphics2D graphics, Color color, double x, double y, double radius, double angle) {
-        double[] points = new double[20];
-        // 十个顶点交替落在内外两个圆上，排成五个尖角。
-        for (int index = 0; index < 10; index++) {
-            double direction = angle - Math.PI / 2 + index * Math.PI / 5;
-            double distance = index % 2 == 0 ? radius : radius * 0.43;
-            points[2 * index] = x + Math.cos(direction) * distance;
-            points[2 * index + 1] = y + Math.sin(direction) * distance;
-        }
-        piece(graphics, color, points);
+        graphics.setColor(color);
+        graphics.fill(ArenaTheme.createGeminiSparkle(x, y, radius, angle));
     }
 
     /**
