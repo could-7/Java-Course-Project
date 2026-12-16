@@ -11,14 +11,26 @@ import com.tankarena.event.GameEventBus;
 import com.tankarena.event.GameEventType;
 import com.tankarena.math.RectBounds;
 import com.tankarena.math.Vector2D;
+import com.tankarena.storage.FileScoreRepository;
+import com.tankarena.storage.ScoreRecord;
+import com.tankarena.ui.leaderboard.LeaderboardPanel;
+import com.tankarena.ui.manual.ControlsManualPanel;
 import com.tankarena.ui.menu.MenuAction;
 import com.tankarena.ui.menu.PersonaMenuPanel;
+import com.tankarena.ui.overlay.PauseOverlayAction;
+import com.tankarena.ui.overlay.PauseOverlayRenderer;
+import com.tankarena.ui.overlay.PauseOverlayState;
+import com.tankarena.ui.overlay.ResultOverlayAction;
+import com.tankarena.ui.overlay.ResultOverlayRenderer;
+import com.tankarena.ui.overlay.ResultOverlayState;
 import com.tankarena.ui.render.ArenaRenderSnapshot;
 import com.tankarena.ui.render.ArenaSceneRenderer;
 import com.tankarena.ui.render.BulletVisualState;
 import com.tankarena.ui.render.HudVisualState;
 import com.tankarena.ui.render.PowerUpVisualState;
 import com.tankarena.ui.render.TankVisualState;
+import com.tankarena.ui.setup.BattleSetupPanel;
+import com.tankarena.ui.setup.BattleSetupSelection;
 import com.tankarena.ui.theme.ArenaTheme;
 import com.tankarena.ui.vfx.SpringValue;
 import com.tankarena.ui.vfx.VisualEffectManager;
@@ -30,7 +42,12 @@ import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
 import java.awt.event.MouseEvent;
 import java.awt.image.BufferedImage;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -57,6 +74,9 @@ public final class UiStorageTests {
         testMenuConfirmation();
         testMenuInputBindings();
         testCallingCardRendering();
+        testFileScoreRepository();
+        testOverlaysRenderingAndHitTest();
+        testNewPanelsRenderingAndState();
         System.out.println("[PASS] UiStorageTests 全部断言通过");
     }
 
@@ -349,5 +369,179 @@ public final class UiStorageTests {
             }
         }
         return differences;
+    }
+
+    /** 验证本地 CSV 战绩仓库的保存、排序、容错读取与清空行为。 */
+    private static void testFileScoreRepository() {
+        Path tempDir = null;
+        try {
+            tempDir = Files.createTempDirectory("tankarena-score-test-");
+            Path scoreFile = tempDir.resolve("nested").resolve("scores.csv");
+            FileScoreRepository repository = new FileScoreRepository(scoreFile);
+
+            assert repository.findAll().isEmpty() : "不存在的战绩文件应返回空列表";
+
+            ScoreRecord slowWin = new ScoreRecord("Slow", GameMode.PVE_ONE_VS_ONE, AiDifficulty.EASY,
+                    "01_crossfire 交叉火力", Team.BLUE, 2, 1, 95.5, "12-16 18:00");
+            ScoreRecord fastSweep = new ScoreRecord("Ace", GameMode.PVE_ONE_VS_MANY, AiDifficulty.HARD,
+                    "03_fortress_core 装甲堡垒", Team.BLUE, 2, 0, 48.2, "12-16 19:00");
+            ScoreRecord slowerSweep = new ScoreRecord("Runner", GameMode.PVP_LOCAL, null,
+                    "02_ricochet_hall 跳弹回廊", Team.RED, 0, 2, 62.0, "12-16 19:10");
+
+            repository.save(slowWin);
+            repository.save(fastSweep);
+            repository.save(slowerSweep);
+
+            // 注入损坏行与无效字段，验证读取时自动跳过而不崩溃。
+            String extraLines = "\nplayerName,mode,difficulty,mapName,winner,blueRounds,redRounds,durationSeconds,recordedAt\n"
+                    + "corrupted,line,missing,columns\n"
+                    + "BadMode,UNKNOWN_MODE,EASY,Map,BLUE,2,0,30.0,12-16 20:00\n";
+            Files.writeString(scoreFile, Files.readString(scoreFile, StandardCharsets.UTF_8) + extraLines,
+                    StandardCharsets.UTF_8);
+
+            FileScoreRepository reloaded = new FileScoreRepository(scoreFile);
+            List<ScoreRecord> all = reloaded.findAll();
+            assert all.size() == 3 : "应仅加载 3 条合法战绩并忽略损坏行";
+
+            List<ScoreRecord> topTwo = reloaded.findTopRecords(2);
+            assert topTwo.size() == 2 : "findTopRecords 应按上限截断";
+            assert topTwo.get(0).getPlayerName().equals("Ace") : "净胜 2 局且用时更短者应排第一";
+            assert topTwo.get(1).getPlayerName().equals("Runner") : "净胜 2 局但用时较长者应排第二";
+            assert reloaded.findTopRecords(0).isEmpty() : "非正数上限应返回空列表";
+
+            reloaded.clear();
+            assert reloaded.findAll().isEmpty() : "清空后应返回空战绩列表";
+        } catch (IOException exception) {
+            throw new AssertionError("临时目录测试战绩存储失败", exception);
+        } finally {
+            if (tempDir != null) {
+                try (var paths = Files.walk(tempDir)) {
+                    paths.sorted(Comparator.reverseOrder()).forEach(path -> {
+                        try {
+                            Files.deleteIfExists(path);
+                        } catch (IOException ignored) {
+                            // 清理临时目录失败时忽略
+                        }
+                    });
+                } catch (IOException ignored) {
+                    // 遍历清理临时目录失败时忽略
+                }
+            }
+        }
+    }
+
+    /** 验证暂停覆盖层与回合/整场结算覆盖层的离屏绘制与按钮命中判定。 */
+    private static void testOverlaysRenderingAndHitTest() {
+        PauseOverlayRenderer pauseRenderer = new PauseOverlayRenderer();
+        PauseOverlayState pauseState = new PauseOverlayState("1v1 人机对战", "01_crossfire 交叉火力",
+                "第 1 / 3 回合", 1, 0, 42.3, 0);
+        BufferedImage pauseImage = new BufferedImage(GameConfig.WINDOW_WIDTH, GameConfig.WINDOW_HEIGHT,
+                BufferedImage.TYPE_INT_ARGB);
+        Graphics2D pauseGraphics = pauseImage.createGraphics();
+        try {
+            pauseRenderer.render(pauseGraphics, pauseState, 0.5);
+        } finally {
+            pauseGraphics.dispose();
+        }
+        assert hasColorVariation(pauseImage) : "暂停覆盖层应绘制可见图形";
+        assert pauseRenderer.hitTest(700, 250) == PauseOverlayAction.RESUME : "应命中继续游戏按钮";
+        assert pauseRenderer.hitTest(680, 490) == PauseOverlayAction.RETURN_TO_MENU : "应命中返回主菜单按钮";
+        assert pauseRenderer.hitTest(10, 10) == null : "空白区域不应命中暂停操作";
+
+        ResultOverlayRenderer resultRenderer = new ResultOverlayRenderer();
+        for (boolean matchOver : new boolean[]{false, true}) {
+            ResultOverlayState resultState = new ResultOverlayState(matchOver, Team.BLUE,
+                    matchOver ? 2 : 1, 1, "1v多 人机对战 · 困难", "03_fortress_core 装甲堡垒",
+                    88.6, 9, 4, "蓝方胜利", "战报副标题", 1);
+            BufferedImage resultImage = new BufferedImage(GameConfig.WINDOW_WIDTH, GameConfig.WINDOW_HEIGHT,
+                    BufferedImage.TYPE_INT_ARGB);
+            Graphics2D resultGraphics = resultImage.createGraphics();
+            try {
+                resultRenderer.render(resultGraphics, resultState, 0.8);
+            } finally {
+                resultGraphics.dispose();
+            }
+            assert hasColorVariation(resultImage) : "结算覆盖层应绘制可见图形";
+        }
+        assert resultRenderer.hitTest(240, 554) == ResultOverlayAction.PRIMARY_CONTINUE : "应命中主继续操作";
+        assert resultRenderer.hitTest(480, 561) == ResultOverlayAction.LEADERBOARD : "应命中排行榜按钮";
+        assert resultRenderer.hitTest(10, 10) == null : "空白区域不应命中结算操作";
+    }
+
+    /** 验证排行榜、操作手册与战前部署面板的状态切换与离屏绘制。 */
+    private static void testNewPanelsRenderingAndState() {
+        LeaderboardPanel leaderboard = new LeaderboardPanel();
+        leaderboard.setSize(GameConfig.WINDOW_WIDTH, GameConfig.WINDOW_HEIGHT);
+        leaderboard.setRecords(List.of(
+                new ScoreRecord("Alpha", GameMode.PVE_ONE_VS_ONE, AiDifficulty.HARD,
+                        "01_crossfire 交叉火力", Team.BLUE, 2, 0, 50.0, "12-16 20:00"),
+                new ScoreRecord("Beta", GameMode.PVP_LOCAL, null,
+                        "02_ricochet_hall 跳弹回廊", Team.RED, 1, 2, 70.0, "12-16 20:05")));
+        assert leaderboard.getFilteredRecords().size() == 2 : "默认全部筛选应包含两条战绩";
+        leaderboard.setActiveFilter(GameMode.PVP_LOCAL);
+        assert leaderboard.getActiveFilter() == GameMode.PVP_LOCAL : "筛选条件应切换为双人同屏";
+        assert leaderboard.getFilteredRecords().size() == 1 : "筛选后应只保留双人同屏战绩";
+
+        BufferedImage leaderboardImg = new BufferedImage(GameConfig.WINDOW_WIDTH, GameConfig.WINDOW_HEIGHT,
+                BufferedImage.TYPE_INT_RGB);
+        Graphics2D lbGraphics = leaderboardImg.createGraphics();
+        try {
+            leaderboard.renderScene(lbGraphics);
+        } finally {
+            lbGraphics.dispose();
+        }
+        assert hasColorVariation(leaderboardImg) : "排行榜离屏场景应包含丰富像素";
+
+        ControlsManualPanel manual = new ControlsManualPanel();
+        manual.setSize(GameConfig.WINDOW_WIDTH, GameConfig.WINDOW_HEIGHT);
+        manual.stepAnimation(0.5);
+        assert manual.hitsBackButton(180, 600) : "应命中操作手册返回按钮";
+        assert !manual.hitsBackButton(10, 10) : "手册左上角空白不应命中返回按钮";
+        BufferedImage manualImg = new BufferedImage(GameConfig.WINDOW_WIDTH, GameConfig.WINDOW_HEIGHT,
+                BufferedImage.TYPE_INT_RGB);
+        Graphics2D manualGraphics = manualImg.createGraphics();
+        try {
+            manual.renderScene(manualGraphics);
+        } finally {
+            manualGraphics.dispose();
+        }
+        assert hasColorVariation(manualImg) : "操作手册离屏场景应包含丰富像素";
+
+        BattleSetupPanel setup = new BattleSetupPanel();
+        setup.setSize(GameConfig.WINDOW_WIDTH, GameConfig.WINDOW_HEIGHT);
+        setup.setMode(GameMode.PVE_ONE_VS_MANY);
+        setup.setDifficulty(AiDifficulty.HARD);
+        setup.setSelectedMapIndex(1);
+        BattleSetupSelection selection = setup.getSelection();
+        assert selection.getMode() == GameMode.PVE_ONE_VS_MANY : "部署快照应保留选定模式";
+        assert selection.getDifficulty() == AiDifficulty.HARD : "部署快照应保留选定难度";
+        assert selection.getMap().getMapId().equals("02_ricochet_hall") : "部署快照应保留选定地图";
+
+        BufferedImage setupImg = new BufferedImage(GameConfig.WINDOW_WIDTH, GameConfig.WINDOW_HEIGHT,
+                BufferedImage.TYPE_INT_RGB);
+        Graphics2D setupGraphics = setupImg.createGraphics();
+        try {
+            setup.renderScene(setupGraphics);
+        } finally {
+            setupGraphics.dispose();
+        }
+        assert hasColorVariation(setupImg) : "战前部署离屏场景应包含丰富像素";
+    }
+
+    /**
+     * 检查图像采样网格中是否至少存在两种不同像素，确认非空白渲染。
+     * @param image 待检查的离屏图像
+     * @return 存在颜色变化返回 {@code true}
+     */
+    private static boolean hasColorVariation(BufferedImage image) {
+        int baseline = image.getRGB(0, 0);
+        for (int y = 0; y < image.getHeight(); y += 16) {
+            for (int x = 0; x < image.getWidth(); x += 16) {
+                if (image.getRGB(x, y) != baseline) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 }
