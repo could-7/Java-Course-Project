@@ -1,0 +1,210 @@
+package com.tankarena;
+
+import com.tankarena.config.Direction;
+import com.tankarena.config.GameConfig;
+import com.tankarena.config.PowerUpType;
+import com.tankarena.config.Team;
+import com.tankarena.controller.ControlCommand;
+import com.tankarena.controller.InputState;
+import com.tankarena.controller.PlayerController;
+import com.tankarena.controller.TankController;
+import com.tankarena.engine.GameWorld;
+import com.tankarena.event.GameEvent;
+import com.tankarena.event.GameEventBus;
+import com.tankarena.event.GameEventListener;
+import com.tankarena.event.GameEventType;
+import com.tankarena.math.RectBounds;
+import com.tankarena.math.Vector2D;
+import com.tankarena.model.Tank;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 成员 A 负责的核心公共契约与引擎模块单元测试套件。
+ * 覆盖 {@code config}、{@code math}、{@code event}、{@code controller} 及 M0 占位契约类。
+ */
+public final class EngineTests {
+
+    /** 浮点断言比较容差。 */
+    private static final double EPSILON = 1e-6;
+
+    /**
+     * 私有构造方法，禁止外部实例化测试工具类。
+     */
+    private EngineTests() {
+    }
+
+    /**
+     * 执行成员 A 模块的全部断言测试用例。
+     */
+    public static void runAll() {
+        testConfigAndDirection();
+        testVector2DOperations();
+        testRectBoundsGeometry();
+        testEventBusAndSnapshotSafety();
+        testControllerAndWorldContracts();
+        System.out.println("[PASS] EngineTests 全部断言通过");
+    }
+
+    /**
+     * 验证全局配置常量、自伤规则开关、阵营枚举与八方向归一化计算。
+     */
+    private static void testConfigAndDirection() {
+        assert GameConfig.ARENA_WIDTH == 960 : "战场宽度应为 960";
+        assert GameConfig.ARENA_HEIGHT == 600 : "战场高度应为 600";
+        assert Math.abs(GameConfig.FIXED_TIME_STEP - (1.0 / 60.0)) < EPSILON : "固定时间步长应为 1/60 秒";
+        assert Team.BLUE.opposite() == Team.RED : "蓝方的敌对阵营应为红方";
+        assert Team.RED.opposite() == Team.BLUE : "红方的敌对阵营应为蓝方";
+
+        boolean originalSelfDamage = GameConfig.isSelfDamageEnabled();
+        try {
+            GameConfig.setSelfDamageEnabled(true);
+            assert GameConfig.isSelfDamageEnabled() : "开启自伤开关后应返回 true";
+            GameConfig.setSelfDamageEnabled(false);
+            assert !GameConfig.isSelfDamageEnabled() : "关闭自伤开关后应返回 false";
+        } finally {
+            GameConfig.setSelfDamageEnabled(originalSelfDamage);
+        }
+
+        assert Direction.fromAxes(0, 0) == Direction.NONE : "零输入应映射为静止";
+        assert !Direction.NONE.isMoving() : "静止方向不应处于移动状态";
+        assert Direction.fromAxes(-5, 9) == Direction.DOWN_LEFT : "任意非零输入应按符号映射为左下";
+        double diagonalLength = Math.hypot(Direction.UP_RIGHT.getUnitX(), Direction.UP_RIGHT.getUnitY());
+        assert Math.abs(diagonalLength - 1.0) < EPSILON : "斜向单位向量长度应归一化为 1";
+    }
+
+    /**
+     * 验证不可变二维向量的算术运算、归一化、点积、距离与旋转。
+     */
+    private static void testVector2DOperations() {
+        Vector2D a = Vector2D.of(3.0, 4.0);
+        Vector2D b = Vector2D.of(1.0, -2.0);
+
+        assert Math.abs(a.length() - 5.0) < EPSILON : "(3, 4) 的模长应为 5";
+        assert a.add(b).equals(Vector2D.of(4.0, 2.0)) : "向量加法结果不正确";
+        assert a.subtract(b).equals(Vector2D.of(2.0, 6.0)) : "向量减法结果不正确";
+        assert b.scale(2.0).equals(Vector2D.of(2.0, -4.0)) : "向量数乘结果不正确";
+        assert Math.abs(a.dot(b) - (-5.0)) < EPSILON : "向量点积结果不正确";
+        assert Math.abs(a.normalize().length() - 1.0) < EPSILON : "归一化向量长度应为 1";
+        assert Vector2D.ZERO.normalize().equals(Vector2D.ZERO) : "零向量归一化应返回零向量";
+
+        Vector2D rotated = Vector2D.of(1.0, 0.0).rotate(Math.PI / 2.0);
+        assert Math.abs(rotated.getX()) < EPSILON && Math.abs(rotated.getY() - 1.0) < EPSILON
+                : "(1, 0) 旋转 90 度应接近 (0, 1)";
+    }
+
+    /**
+     * 验证 AABB 矩形的包含判断、矩形相交、钳制最近点与圆-矩形碰撞检测。
+     */
+    private static void testRectBoundsGeometry() {
+        RectBounds wall = new RectBounds(40.0, 40.0, 40.0, 40.0);
+        assert wall.contains(40.0, 40.0) : "矩形应包含自身边界点";
+        assert wall.contains(Vector2D.of(60.0, 60.0)) : "矩形应包含中心点";
+        assert !wall.contains(81.0, 60.0) : "矩形外部点不应被包含";
+
+        assert wall.intersects(new RectBounds(70.0, 70.0, 20.0, 20.0)) : "重叠矩形应判定相交";
+        assert !wall.intersects(new RectBounds(80.0, 40.0, 40.0, 40.0)) : "仅贴边不重叠矩形不应判定相交";
+
+        Vector2D closest = wall.closestPointTo(Vector2D.of(100.0, 50.0));
+        assert closest.equals(Vector2D.of(80.0, 50.0)) : "右侧点到矩形最近点应钳制在右边界";
+        assert wall.intersectsCircle(Vector2D.of(85.0, 60.0), 5.0) : "相切的圆应判定与矩形碰撞";
+        assert !wall.intersectsCircle(Vector2D.of(86.0, 60.0), 5.0) : "相离的圆不应判定与矩形碰撞";
+
+        boolean caughtNegativeSize = false;
+        try {
+            new RectBounds(0.0, 0.0, -1.0, 10.0);
+        } catch (IllegalArgumentException expected) {
+            caughtNegativeSize = true;
+        }
+        assert caughtNegativeSize : "负宽高创建矩形应抛出 IllegalArgumentException";
+    }
+
+    /**
+     * 验证事件总线的全局/定向分发、防重复订阅以及回调中修改订阅的快照安全性。
+     */
+    private static void testEventBusAndSnapshotSafety() {
+        GameEventBus bus = new GameEventBus();
+        List<GameEvent> receivedTyped = new ArrayList<>();
+        List<GameEvent> receivedGlobal = new ArrayList<>();
+
+        GameEventListener typedListener = receivedTyped::add;
+        GameEventListener globalListener = receivedGlobal::add;
+
+        bus.subscribe(GameEventType.BULLET_BOUNCED, typedListener);
+        bus.subscribe(GameEventType.BULLET_BOUNCED, typedListener);
+        bus.subscribe(globalListener);
+        bus.subscribe(globalListener);
+
+        assert bus.getTypedListenerCount(GameEventType.BULLET_BOUNCED) == 1 : "重复定向订阅应自动去重";
+        assert bus.getGlobalListenerCount() == 1 : "重复全局订阅应自动去重";
+
+        // 注册一个在回调中主动退订自身的一次性监听器，验证快照遍历不会触发并发修改异常。
+        final GameEventListener[] oneShotHolder = new GameEventListener[1];
+        oneShotHolder[0] = event -> bus.unsubscribe(GameEventType.BULLET_BOUNCED, oneShotHolder[0]);
+        bus.subscribe(GameEventType.BULLET_BOUNCED, oneShotHolder[0]);
+
+        GameEvent bounceEvent = GameEvent.bulletBounced(Vector2D.of(120.0, 80.0), Team.BLUE, "bullet-1");
+        bus.publish(bounceEvent);
+        assert receivedTyped.size() == 1 && receivedTyped.get(0).equals(bounceEvent) : "定向监听器应收到反弹事件";
+        assert receivedGlobal.size() == 1 && receivedGlobal.get(0).equals(bounceEvent) : "全局监听器应收到反弹事件";
+        assert bus.getTypedListenerCount(GameEventType.BULLET_BOUNCED) == 1 : "一次性监听器应在回调后成功退订";
+
+        GameEvent pickupEvent = GameEvent.powerUpPicked(
+                Vector2D.of(200.0, 200.0), Team.RED, "tank-2", PowerUpType.SHIELD
+        );
+        bus.publish(pickupEvent);
+        assert receivedTyped.size() == 1 : "无关事件不应分发给反弹定向监听器";
+        assert receivedGlobal.size() == 2 : "全局监听器应收到道具拾取事件";
+
+        bus.unsubscribe(globalListener);
+        assert bus.getGlobalListenerCount() == 0 : "取消订阅后全局监听器数量应为 0";
+    }
+
+    /**
+     * 验证输入快照、控制指令、玩家控制器及战场世界占位契约。
+     */
+    private static void testControllerAndWorldContracts() {
+        InputState diagonalFire = new InputState(true, false, false, true, true);
+        assert diagonalFire.toDirection() == Direction.UP_RIGHT : "上+右键应合成为右上方向";
+
+        InputState canceledAxes = new InputState(true, true, true, true, false);
+        assert canceledAxes.toDirection() == Direction.NONE : "四键同时按下应互相抵消为静止";
+
+        ControlCommand aimedCommand = ControlCommand.withAim(Direction.RIGHT, true, Math.PI / 4.0);
+        assert aimedCommand.hasExplicitAimAngle() : "显式瞄准指令应标记存在瞄准角";
+        assert Math.abs(aimedCommand.getMoveVector().length() - 1.0) < EPSILON : "移动向量应为单位长度";
+
+        boolean caughtInvalidAim = false;
+        try {
+            ControlCommand.withAim(Direction.NONE, false, Double.NaN);
+        } catch (IllegalArgumentException expected) {
+            caughtInvalidAim = true;
+        }
+        assert caughtInvalidAim : "NaN 瞄准角应抛出 IllegalArgumentException";
+
+        GameWorld world = new GameWorld();
+        Tank blueTank = new Tank("player-1", Team.BLUE, Vector2D.of(80.0, 80.0));
+        world.addTank(blueTank);
+        assert world.getTanks().size() == 1 : "战场中应包含 1 辆坦克";
+
+        boolean caughtUnmodifiable = false;
+        try {
+            world.getTanks().clear();
+        } catch (UnsupportedOperationException expected) {
+            caughtUnmodifiable = true;
+        }
+        assert caughtUnmodifiable : "GameWorld.getTanks() 应返回不可修改视图";
+
+        PlayerController playerController = new PlayerController();
+        TankController strategyView = playerController;
+        playerController.updateInput(diagonalFire);
+        ControlCommand command = strategyView.decide(blueTank, world, GameConfig.FIXED_TIME_STEP);
+        assert command.getMoveDirection() == Direction.UP_RIGHT && command.isFiring()
+                : "玩家控制器应将输入快照正确转换为控制指令";
+
+        playerController.resetInput();
+        ControlCommand idleCommand = strategyView.decide(blueTank, world, GameConfig.FIXED_TIME_STEP);
+        assert idleCommand.equals(ControlCommand.IDLE) : "重置输入后应输出空指令";
+    }
+}
