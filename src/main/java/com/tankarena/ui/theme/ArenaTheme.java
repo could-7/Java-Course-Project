@@ -7,6 +7,9 @@ import java.awt.Color;
 import java.awt.Font;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
+import java.awt.Shape;
+import java.awt.geom.AffineTransform;
+import java.awt.geom.Path2D;
 
 /** 集中管理战场配色、字体与 Java2D 绘制质量。 */
 public final class ArenaTheme {
@@ -110,6 +113,31 @@ public final class ArenaTheme {
             case SPEED_BOOST -> SPEED_BOOST;
             case TRIPLE_SHOT -> TRIPLE_SHOT;
         };
+    }
+
+    /**
+     * 生成可旋转的 Gemini 四角星徽几何轮廓，用作界面彩蛋装饰。
+     *
+     * @param centerX 中心横坐标
+     * @param centerY 中心纵坐标
+     * @param radius 外顶点半径
+     * @param angle 旋转角度，单位为弧度
+     * @return 闭合的四向内凹曲线星徽轮廓
+     */
+    public static Shape createGeminiSparkle(double centerX, double centerY, double radius, double angle) {
+        double control = radius * 0.16;
+        Path2D path = new Path2D.Double();
+        path.moveTo(0, -radius);
+        path.curveTo(0, -control, control, 0, radius, 0);
+        path.curveTo(control, 0, 0, control, 0, radius);
+        path.curveTo(0, control, -control, 0, -radius, 0);
+        path.curveTo(-control, 0, 0, -control, 0, -radius);
+        path.closePath();
+
+        AffineTransform transform = new AffineTransform();
+        transform.translate(centerX, centerY);
+        transform.rotate(angle);
+        return transform.createTransformedShape(path);
     }
 
     /**
