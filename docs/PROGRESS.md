@@ -11,7 +11,7 @@
 | **M0：工程启航与接口契约** | `config` / `math` / `event` / `controller` 公共契约 + 占位类 + 首批单元测试 | **已完成 ✅** |
 | **M1：最小可玩跳弹原型** | `model` / `engine` / `PlayerController` + 简易战场渲染与跳弹 | 下一阶段（待开始） |
 | **M2：完整战斗与多态扩展** | 血量/三局两胜、2P 同屏、3 种多态道具、双阶段 `.txt` 地图 | 待开始 |
-| **M3：人机 AI 与视听质感** | 3 档 `AiStrategy`、菜单/结算/排行榜 UI、合成音效、战绩读写 | 待开始 |
+| **M3：人机 AI 与视听质感** | 3 档 `AiStrategy`、菜单/结算/排行榜 UI、合成音效、战绩读写 | **成员 C 界面与战绩存储已完成 ✅**（分支 `feat/c-ui-audio`，机房无扬声器跳过音效；待联调 `MainFrame`） |
 | **M4：联调验收与答辩交付** | 压力测试、全仓库规范审计、JAR 打包、课设报告与答辩演示 | 待开始 |
 
 ---
@@ -57,6 +57,41 @@
 
 ---
 
+## 二之二、成员 C：Java2D 美术、界面体系与本地战绩存储（`feat/c-ui-audio` 已完成 ✅）
+
+> 注：因机房设备无扬声器，`com.tankarena.audio` 合成音效模块按用户确认跳过。所有界面均采用 **P5 高张力剪纸风 + `ArenaTheme` 暗色战术网格**，并将全部装饰星形统一替换为 **Google Gemini 四角星徽彩蛋**。
+
+### 1. `com.tankarena.ui.theme` & `com.tankarena.ui.vfx`（已完成 ✅）
+- [ArenaTheme.java](../src/main/java/com/tankarena/ui/theme/ArenaTheme.java) — 暗色战术网格、阵营/道具/粒子色板、高质量抗锯齿提示与 `createGeminiSparkle()` 四角星徽几何工具
+- [SpringValue.java](../src/main/java/com/tankarena/ui/vfx/SpringValue.java)、[EffectBurst.java](../src/main/java/com/tankarena/ui/vfx/EffectBurst.java)、[VisualEffectManager.java](../src/main/java/com/tankarena/ui/vfx/VisualEffectManager.java) — 弹簧物理插值、全屏白闪/震屏、炮口闪光/跳弹波纹/击毁碎片等矢量特效管理（通过 `GameEventBus` 零耦合驱动）
+
+### 2. `com.tankarena.ui.render`（已完成 ✅）
+- [ArenaRenderSnapshot.java](../src/main/java/com/tankarena/ui/render/ArenaRenderSnapshot.java)、[TankVisualState.java](../src/main/java/com/tankarena/ui/render/TankVisualState.java)、[BulletVisualState.java](../src/main/java/com/tankarena/ui/render/BulletVisualState.java)、[PowerUpVisualState.java](../src/main/java/com/tankarena/ui/render/PowerUpVisualState.java)、[HudVisualState.java](../src/main/java/com/tankarena/ui/render/HudVisualState.java) — 与领域实体解耦的不可变渲染快照
+- [ArenaSceneRenderer.java](../src/main/java/com/tankarena/ui/render/ArenaSceneRenderer.java) — 统筹 [BackgroundRenderer.java](../src/main/java/com/tankarena/ui/render/BackgroundRenderer.java)、[WallRenderer.java](../src/main/java/com/tankarena/ui/render/WallRenderer.java)、[TankRenderer.java](../src/main/java/com/tankarena/ui/render/TankRenderer.java)、[BulletRenderer.java](../src/main/java/com/tankarena/ui/render/BulletRenderer.java)、[PowerUpRenderer.java](../src/main/java/com/tankarena/ui/render/PowerUpRenderer.java)、[HudRenderer.java](../src/main/java/com/tankarena/ui/render/HudRenderer.java) 与 [RenderShapes.java](../src/main/java/com/tankarena/ui/render/RenderShapes.java) 的分层矢量渲染器
+
+### 3. `com.tankarena.ui.menu`（已完成 ✅）
+- [PersonaMenuPanel.java](../src/main/java/com/tankarena/ui/menu/PersonaMenuPanel.java)、[MenuAction.java](../src/main/java/com/tankarena/ui/menu/MenuAction.java)、[MenuListener.java](../src/main/java/com/tankarena/ui/menu/MenuListener.java) — 6 入口 P5 风格主菜单面板（键盘 `WASD`/方向键 + 鼠标交互 + 状态弹条）
+- [MenuArt.java](../src/main/java/com/tankarena/ui/menu/MenuArt.java)、[MenuArtwork.java](../src/main/java/com/tankarena/ui/menu/MenuArtwork.java)、[TankKeyVisual.java](../src/main/java/com/tankarena/ui/menu/TankKeyVisual.java)、[CallingCardArtwork.java](../src/main/java/com/tankarena/ui/menu/CallingCardArtwork.java) — 剪纸斜切色块、网点底纹、坦克主视觉与 `[E]` 战术预告信隐藏彩蛋
+
+### 4. `com.tankarena.ui.overlay`（已完成 ✅）
+- [PauseOverlayRenderer.java](../src/main/java/com/tankarena/ui/overlay/PauseOverlayRenderer.java)、[PauseOverlayState.java](../src/main/java/com/tankarena/ui/overlay/PauseOverlayState.java)、[PauseOverlayAction.java](../src/main/java/com/tankarena/ui/overlay/PauseOverlayAction.java) — 战场半透明战术暂停覆盖层（含局况卡片与共形鼠标 `hitTest` 判定）
+- [ResultOverlayRenderer.java](../src/main/java/com/tankarena/ui/overlay/ResultOverlayRenderer.java)、[ResultOverlayState.java](../src/main/java/com/tankarena/ui/overlay/ResultOverlayState.java)、[ResultOverlayAction.java](../src/main/java/com/tankarena/ui/overlay/ResultOverlayAction.java)、[OverlayArt.java](../src/main/java/com/tankarena/ui/overlay/OverlayArt.java) — 回合胜利（`ROUND CLEAR`）与三局两胜终局（`VICTORY / MATCH OVER`）结算覆盖层
+
+### 5. `com.tankarena.storage` & `com.tankarena.ui.leaderboard`（已完成 ✅）
+- [ScoreRepository.java](../src/main/java/com/tankarena/storage/ScoreRepository.java)、[ScoreRecord.java](../src/main/java/com/tankarena/storage/ScoreRecord.java)、[FileScoreRepository.java](../src/main/java/com/tankarena/storage/FileScoreRepository.java) — 零 Swing/AWT 依赖的纯 Java UTF-8 CSV 战绩仓库，自动建目录、按净胜局与耗时排序并容错跳过损坏行
+- [LeaderboardPanel.java](../src/main/java/com/tankarena/ui/leaderboard/LeaderboardPanel.java)、[LeaderboardListener.java](../src/main/java/com/tankarena/ui/leaderboard/LeaderboardListener.java) — 支持 4 模式筛选、Top-3 金银铜徽章与空状态展示的战绩排行榜界面
+
+### 6. `com.tankarena.ui.manual` & `com.tankarena.ui.setup`（已完成 ✅）
+- [ControlsManualPanel.java](../src/main/java/com/tankarena/ui/manual/ControlsManualPanel.java)、[ManualListener.java](../src/main/java/com/tankarena/ui/manual/ManualListener.java) — 双人键位图解、Java2D 动态跳弹路径示意图与三种道具说明书
+- [BattleSetupPanel.java](../src/main/java/com/tankarena/ui/setup/BattleSetupPanel.java)、[BattleSetupSelection.java](../src/main/java/com/tankarena/ui/setup/BattleSetupSelection.java)、[BattleSetupListener.java](../src/main/java/com/tankarena/ui/setup/BattleSetupListener.java)、[MapPreviewItem.java](../src/main/java/com/tankarena/ui/setup/MapPreviewItem.java) — 模式/AI 难度选择与 `24×15` 实时战术小地图预览面板
+
+### 7. `com.tankarena.ui.demo` & 单元测试（已完成 ✅）
+- [ArtShowcaseDemo.java](../src/main/java/com/tankarena/ui/demo/ArtShowcaseDemo.java)、[MenuShowcaseDemo.java](../src/main/java/com/tankarena/ui/demo/MenuShowcaseDemo.java)、[ShowcaseTimeline.java](../src/main/java/com/tankarena/ui/demo/ShowcaseTimeline.java)、[ShowcaseTank.java](../src/main/java/com/tankarena/ui/demo/ShowcaseTank.java)、[ShowcaseBullet.java](../src/main/java/com/tankarena/ui/demo/ShowcaseBullet.java) — 60FPS 交互式美术与主菜单演示入口
+- [UiScreensPreviewExporter.java](../src/main/java/com/tankarena/ui/demo/UiScreensPreviewExporter.java) — 支持无头模式一键离屏导出 7 张 `960×648` 界面预览图
+- [UiStorageTests.java](../src/test/java/com/tankarena/UiStorageTests.java) — 覆盖弹簧物理、事件特效、离屏战场绘制、主菜单与预告信动画、CSV 战绩存储排序/容错、暂停/结算 `hitTest` 及排行榜/手册/部署面板离屏渲染
+
+---
+
 ## 三、已沉淀的 Java 课设答辩知识点索引
 
 | 所属模块 | 核心考点 | 代码落地点 |
@@ -65,12 +100,15 @@
 | `math` | 不可变值对象（`final` 类 + `private final` 字段 + 运算返回新对象）、`Objects.requireNonNull` 快速失败、`Double.compare` 与模式匹配 `instanceof`、AABB 钳制求最近点与平方距离免开方优化 | [Vector2D.java](../src/main/java/com/tankarena/math/Vector2D.java)、[RectBounds.java](../src/main/java/com/tankarena/math/RectBounds.java) |
 | `event` | 观察者模式解耦逻辑层与表现层、`@FunctionalInterface` 函数式接口与 Lambda 订阅、`EnumMap` 按枚举高效分组、快照拷贝遍历规避 `ConcurrentModificationException`、静态工厂方法封装语义化事件创建 | [GameEvent.java](../src/main/java/com/tankarena/event/GameEvent.java)、[GameEventBus.java](../src/main/java/com/tankarena/event/GameEventBus.java) |
 | `controller` | 策略模式统一玩家与 AI 操控、DTO 解耦 Swing `KeyEvent` 与领域逻辑、`Collections.unmodifiableList` 只读视图防护、`volatile` 不可变快照保障界面线程与主循环线程可见性 | [InputState.java](../src/main/java/com/tankarena/controller/InputState.java)、[TankController.java](../src/main/java/com/tankarena/controller/TankController.java)、[PlayerController.java](../src/main/java/com/tankarena/controller/PlayerController.java) |
-| `test` | 纯 JDK `assert` 与 `-ea` 启用校验、`try-finally` 恢复全局静态开关状态、分模块无冲突测试组织 | [TestRunner.java](../src/test/java/com/tankarena/TestRunner.java)、[EngineTests.java](../src/test/java/com/tankarena/EngineTests.java) |
+| `ui` | Java2D `Graphics2D` 抗锯齿矢量自绘与离屏快照解耦、二阶阻尼弹簧数值动画、多边形轮廓绘制与鼠标 `hitTest` 共用几何体 | [ArenaSceneRenderer.java](../src/main/java/com/tankarena/ui/render/ArenaSceneRenderer.java)、[SpringValue.java](../src/main/java/com/tankarena/ui/vfx/SpringValue.java)、[PauseOverlayRenderer.java](../src/main/java/com/tankarena/ui/overlay/PauseOverlayRenderer.java) |
+| `storage` | `ScoreRepository` 接口与文件实现解耦（依赖倒置）、Java NIO `Files` / `SeekableByteChannel` UTF-8 读写、损坏行跳过与 `Comparator` 多级链式排序 | [ScoreRepository.java](../src/main/java/com/tankarena/storage/ScoreRepository.java)、[FileScoreRepository.java](../src/main/java/com/tankarena/storage/FileScoreRepository.java)、[ScoreRecord.java](../src/main/java/com/tankarena/storage/ScoreRecord.java) |
+| `test` | 纯 JDK `assert` 与 `-ea` 启用校验、`try-finally` 恢复全局静态开关状态、离屏 `BufferedImage` 像素断言、分模块无冲突测试组织 | [TestRunner.java](../src/test/java/com/tankarena/TestRunner.java)、[EngineTests.java](../src/test/java/com/tankarena/EngineTests.java)、[UiStorageTests.java](../src/test/java/com/tankarena/UiStorageTests.java) |
 
 ---
 
 ## 四、最近一次验证记录
 - **编译命令**：`.\scripts\build.ps1`（JDK 17，UTF-8）
-- **编译结果**：19 个主源码文件 + 4 个测试源码文件全部编译通过，退出码 `0`，零错误零警告。
+- **编译结果**：67 个主源码文件 + 4 个测试源码文件全部编译通过，退出码 `0`，零错误零警告。
 - **测试命令**：`java -ea -cp "out/main;out/test" com.tankarena.TestRunner`
 - **测试结果**：`EngineTests`、`AiMapTests`、`UiStorageTests` 全部断言通过，退出码 `0`。
+- **离屏预览导出**：`java "-Djava.awt.headless=true" -cp out/main com.tankarena.ui.demo.UiScreensPreviewExporter <output-dir>` 成功导出 7 张 `960×648` PNG 验收图（含主菜单彩蛋与全部新增界面）。
