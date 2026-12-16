@@ -84,6 +84,7 @@ public final class MatchRule {
      *
      * @param difficulty 人机难度，不能为空
      * @return 1v1 人机对战规则
+     * @throws NullPointerException 如果人机难度为 {@code null}
      */
     public static MatchRule oneVsOne(AiDifficulty difficulty) {
         return new MatchRule(
@@ -102,6 +103,8 @@ public final class MatchRule {
      * @param difficulty 人机难度，不能为空
      * @param extraEnemyCount 额外敌方 AI 数量，不能为负数
      * @return 1v多 人机对战规则
+     * @throws NullPointerException 如果人机难度为 {@code null}
+     * @throws IllegalArgumentException 如果额外敌方数量为负数
      */
     public static MatchRule oneVsMany(AiDifficulty difficulty, int extraEnemyCount) {
         return new MatchRule(

@@ -177,7 +177,11 @@ public final class MatchSession {
     }
 
     /**
-     * 结算当前回合，累加胜场并根据三局两胜规则流转至 {@link GameState#ROUND_OVER} 或 {@link GameState#MATCH_OVER}。
+     * 结算当前回合，先完成胜场、获胜方与状态机跃迁（{@link GameState#ROUND_OVER} 或 {@link GameState#MATCH_OVER}），
+     * 再同步广播 {@code ROUND_ENDED} 与 {@code MATCH_ENDED} 领域事件，确保监听器读到最新状态且防重入重复计分。
+     * <p>
+     * 平局约定：当 {@code winnerTeam} 为 {@code null} 时不增加任何一方胜场，本回合结束并进入加赛（回合序号可大于 3），
+     * 直至某一方率先达到 {@link MatchRule#getRoundsToWin()} 胜场。
      *
      * @param winnerTeam 本回合获胜阵营，平局时传 {@code null}
      * @throws IllegalStateException 如果当前不处于 {@link GameState#PLAYING} 状态
@@ -187,6 +191,7 @@ public final class MatchSession {
             throw new IllegalStateException("仅允许在 PLAYING 状态下结算回合，当前状态: " + state);
         }
 
+        // 先完成全部内部状态更新，再同步分发事件，防止监听器回调读取旧状态或重入重复计分。
         this.lastRoundWinner = winnerTeam;
         if (winnerTeam == Team.BLUE) {
             blueWins++;
@@ -194,21 +199,25 @@ public final class MatchSession {
             redWins++;
         }
 
+        boolean reachedMatchWin = blueWins >= rule.getRoundsToWin() || redWins >= rule.getRoundsToWin();
         String roundDetail = buildRoundSummary(winnerTeam);
-        eventBus.publish(GameEvent.roundEnded(winnerTeam, roundDetail));
-
-        if (blueWins >= rule.getRoundsToWin() || redWins >= rule.getRoundsToWin()) {
+        String matchDetail = null;
+        if (reachedMatchWin) {
             this.matchWinner = blueWins >= rule.getRoundsToWin() ? Team.BLUE : Team.RED;
             this.state = GameState.MATCH_OVER;
-            String matchDetail = matchWinner.getDisplayName() + "以 " + blueWins + ":" + redWins + " 赢得整场对局";
-            eventBus.publish(GameEvent.matchEnded(matchWinner, matchDetail));
+            matchDetail = matchWinner.getDisplayName() + "以 " + blueWins + ":" + redWins + " 赢得整场对局";
         } else {
             this.state = GameState.ROUND_OVER;
+        }
+
+        eventBus.publish(GameEvent.roundEnded(winnerTeam, roundDetail));
+        if (reachedMatchWin) {
+            eventBus.publish(GameEvent.matchEnded(matchWinner, matchDetail));
         }
     }
 
     /**
-     * 从回合结算状态进入下一回合战斗。
+     * 从回合结算状态进入下一回合战斗（平局时允许进入第 4 及以上加赛回合）。
      *
      * @throws IllegalStateException 如果当前不处于 {@link GameState#ROUND_OVER} 状态
      */

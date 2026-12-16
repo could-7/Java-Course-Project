@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -19,6 +20,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 /**
@@ -34,7 +36,10 @@ public final class TextMapLoader implements MapLoader {
     public static final Path DEFAULT_EXTERNAL_DIR = Path.of("resources", "maps");
 
     /** JAR/类路径下内置地图资源的路径前缀（与打包脚本 {@code package.ps1/.sh} 保持一致）。 */
-    private static final String CLASSPATH_PREFIX = "/maps/";
+    private static final String CLASSPATH_PREFIX = "maps/";
+
+    /** 合法地图标识的白名单正则，拦截 Windows/Linux 非法路径字符与目录穿越。 */
+    private static final Pattern VALID_MAP_ID_PATTERN = Pattern.compile("[A-Za-z0-9_-]+");
 
     /** 内置四张默认地图的中文显示名称映射。 */
     private static final Map<String, String> BUILTIN_DISPLAY_NAMES = createBuiltinDisplayNames();
@@ -64,11 +69,14 @@ public final class TextMapLoader implements MapLoader {
     /** 外部地图目录路径。 */
     private final Path externalMapsDirectory;
 
+    /** 第二阶段加载类路径内置地图时使用的类加载器。 */
+    private final ClassLoader resourceClassLoader;
+
     /**
      * 使用默认外部目录 {@code resources/maps} 创建文本地图加载器。
      */
     public TextMapLoader() {
-        this(DEFAULT_EXTERNAL_DIR);
+        this(DEFAULT_EXTERNAL_DIR, TextMapLoader.class.getClassLoader());
     }
 
     /**
@@ -78,7 +86,19 @@ public final class TextMapLoader implements MapLoader {
      * @throws NullPointerException 如果目录路径为 {@code null}
      */
     public TextMapLoader(Path externalMapsDirectory) {
+        this(externalMapsDirectory, TextMapLoader.class.getClassLoader());
+    }
+
+    /**
+     * 使用指定的外部地图目录与类路径资源加载器创建文本地图加载器，便于单元测试验证第二阶段类路径回退。
+     *
+     * @param externalMapsDirectory 外部地图目录路径，不能为空
+     * @param resourceClassLoader 读取内置地图资源使用的类加载器，不能为空
+     * @throws NullPointerException 如果目录路径或类加载器为 {@code null}
+     */
+    public TextMapLoader(Path externalMapsDirectory, ClassLoader resourceClassLoader) {
         this.externalMapsDirectory = Objects.requireNonNull(externalMapsDirectory, "外部地图目录路径不能为空");
+        this.resourceClassLoader = Objects.requireNonNull(resourceClassLoader, "资源类加载器不能为空");
     }
 
     /**
@@ -107,14 +127,19 @@ public final class TextMapLoader implements MapLoader {
         String normalizedId = normalizeMapId(mapId);
 
         // 第一阶段：优先检查外部目录，支持修改/新增纯文本地图而无需重新编译。
-        Path externalFile = externalMapsDirectory.resolve(normalizedId + ".txt");
+        Path externalFile;
+        try {
+            externalFile = externalMapsDirectory.resolve(normalizedId + ".txt");
+        } catch (InvalidPathException ex) {
+            throw new MapParseException("非法的地图文件路径: " + mapId, ex);
+        }
         if (Files.isRegularFile(externalFile)) {
             return loadFromFile(externalFile);
         }
 
         // 第二阶段：外部文件不存在时，回退至类路径/JAR 内置的默认地图资源。
         String resourcePath = CLASSPATH_PREFIX + normalizedId + ".txt";
-        try (InputStream inputStream = TextMapLoader.class.getResourceAsStream(resourcePath)) {
+        try (InputStream inputStream = resourceClassLoader.getResourceAsStream(resourcePath)) {
             if (inputStream != null) {
                 List<String> lines = readAllLines(inputStream);
                 return parseLines(normalizedId, resolveDisplayName(normalizedId), lines);
@@ -123,7 +148,7 @@ public final class TextMapLoader implements MapLoader {
             throw new MapParseException("读取内置地图资源失败: " + resourcePath, ex);
         }
 
-        throw new MapParseException("未找到地图文件（已依次检查外部路径 " + externalFile + " 与内置资源 " + resourcePath + "）");
+        throw new MapParseException("未找到地图文件（已依次检查外部路径 " + externalFile + " 与内置资源 /" + resourcePath + "）");
     }
 
     /**
@@ -214,9 +239,13 @@ public final class TextMapLoader implements MapLoader {
             throw new MapParseException("地图内容行列表不能为空");
         }
 
-        // 仅去除文件末尾可能多出的纯空行，避免文本编辑器自动追加换行导致误报行数错误。
+        // 仅去除文件末尾可能多出的纯空行，先判空再判断空串以避免末行为 null 时提前抛出 NPE。
         List<String> trimmedLines = new ArrayList<>(rawLines);
-        while (!trimmedLines.isEmpty() && trimmedLines.get(trimmedLines.size() - 1).isEmpty()) {
+        while (!trimmedLines.isEmpty()) {
+            String lastLine = trimmedLines.get(trimmedLines.size() - 1);
+            if (lastLine == null || !lastLine.isEmpty()) {
+                break;
+            }
             trimmedLines.remove(trimmedLines.size() - 1);
         }
 
@@ -322,19 +351,19 @@ public final class TextMapLoader implements MapLoader {
     }
 
     /**
-     * 规范化并校验地图标识，拦截路径穿越字符以防止读取目录外文件。
+     * 规范化并校验地图标识，采用白名单字符集拦截 Windows/Linux 非法路径字符与路径穿越。
      *
      * @param rawMapId 原始地图标识
      * @return 规范化后的安全地图标识
-     * @throws MapParseException 如果标识为空或包含路径分隔符/非法穿越字符
+     * @throws MapParseException 如果标识为空或包含字母、数字、下划线、短横线之外的字符
      */
     private static String normalizeMapId(String rawMapId) throws MapParseException {
         if (rawMapId == null || rawMapId.isBlank()) {
             throw new MapParseException("地图标识不能为空");
         }
         String trimmed = stripTxtExtension(rawMapId.trim());
-        if (trimmed.isEmpty() || trimmed.contains("..") || trimmed.contains("/") || trimmed.contains("\\")) {
-            throw new MapParseException("非法的地图标识: " + rawMapId);
+        if (!VALID_MAP_ID_PATTERN.matcher(trimmed).matches()) {
+            throw new MapParseException("非法的地图标识（仅允许字母、数字、下划线与短横线）: " + rawMapId);
         }
         return trimmed;
     }

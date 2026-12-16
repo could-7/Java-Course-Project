@@ -43,6 +43,8 @@ public final class PowerUpSpawner {
      * @param map 当前战场地图，不能为空
      * @param spawnIntervalSeconds 刷新间隔（秒），必须为正有限数值
      * @param maxActivePowerUps 场上同时存在道具上限，不能为负数
+     * @throws NullPointerException 如果地图为 {@code null}
+     * @throws IllegalArgumentException 如果刷新间隔不大于零、非有限或道具上限为负数
      */
     public PowerUpSpawner(ArenaMap map, double spawnIntervalSeconds, int maxActivePowerUps) {
         this(map, spawnIntervalSeconds, maxActivePowerUps, new Random());

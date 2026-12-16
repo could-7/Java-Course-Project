@@ -1,6 +1,5 @@
 package com.tankarena.map;
 
-import com.tankarena.config.GameConfig;
 import com.tankarena.math.RectBounds;
 import com.tankarena.math.Vector2D;
 
@@ -316,7 +315,7 @@ public final class ArenaMap {
                 + ", displayName='" + displayName + '\''
                 + ", size=" + columns + "x" + rows
                 + ", walls=" + wallBounds.size()
-                + ", tileSize=" + GameConfig.TILE_SIZE
+                + ", tileSize=" + tileSize
                 + '}';
     }
 }

@@ -95,7 +95,7 @@
 ## 二之三、成员 B：文本地图、对局状态机与人机 AI（已完成 ✅）
 
 ### 1. `com.tankarena.map` & `resources/maps/`（已完成 ✅）
-- [01_crossfire.txt](../resources/maps/01_crossfire.txt)、[02_ricochet_hall.txt](../resources/maps/02_ricochet_hall.txt)、[03_fortress_core.txt](../resources/maps/03_fortress_core.txt)、[04_twin_pillars.txt](../resources/maps/04_twin_pillars.txt) — 4 张标准 `24×15` 纯文本战术地图，与成员 C `MapPreviewItem` 像素级对齐
+- [01_crossfire.txt](../resources/maps/01_crossfire.txt)、[02_ricochet_hall.txt](../resources/maps/02_ricochet_hall.txt)、[03_fortress_core.txt](../resources/maps/03_fortress_core.txt)、[04_twin_pillars.txt](../resources/maps/04_twin_pillars.txt) — 4 张标准 `24×15` 纯文本战术地图，与成员 C `MapPreviewItem` 网格布局逐格一致
 - [MapParseException.java](../src/main/java/com/tankarena/map/MapParseException.java) — 自定义受检异常，精准报告缺失、尺寸不符、非法符号、外圈缺口与出生点错误
 - [ArenaMap.java](../src/main/java/com/tankarena/map/ArenaMap.java) — 不可变战场地图领域模型（墙体 AABB、P1/P2/额外 AI 出生点、道具刷新点及无 `P` 点空地回退、网格/像素墙体查询）
 - [MapLoader.java](../src/main/java/com/tankarena/map/MapLoader.java) & [TextMapLoader.java](../src/main/java/com/tankarena/map/TextMapLoader.java) — 双阶段地图加载器（外部 `resources/maps/*.txt` 优先 → 类路径 `/maps/*.txt` 回退 → `loadOrDefault()` 内置默认兜底，兼容 UTF-8 BOM、空格空地与路径穿越拦截）
