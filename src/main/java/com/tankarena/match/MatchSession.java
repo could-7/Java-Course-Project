@@ -188,7 +188,7 @@ public final class MatchSession {
      * 直至某一方率先达到 {@link MatchRule#getRoundsToWin()} 胜场。
      *
      * @param winnerTeam 本回合获胜阵营，平局时传 {@code null}
-     * @throws IllegalStateException 如果当前不处于 {@link GameState#PLAYING} 状态
+     * @throws IllegalStateException 如果当前不处于 {@link GameState#PLAYING} 状态，或在结算事件广播期间重入调用本方法
      */
     public void finishRound(Team winnerTeam) {
         if (publishingResults) {

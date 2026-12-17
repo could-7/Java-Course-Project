@@ -19,7 +19,7 @@ import java.util.OptionalDouble;
  */
 final class AiTactics {
 
-    /** 按顺时针排列的 8 个非静止移动方向，便于按角度偏转绕障。 */
+    /** 按顺时针排列的八个候选方向，用于角度量化、导航选向和随机游走。 */
     private static final Direction[] CLOCKWISE_DIRECTIONS = {
             Direction.RIGHT,
             Direction.DOWN_RIGHT,
@@ -30,9 +30,6 @@ final class AiTactics {
             Direction.UP,
             Direction.UP_RIGHT
     };
-
-    /** 绕障时尝试的角度偏转步数顺序（0°、±45°、±90°、±135°、180°）。 */
-    private static final int[] DEFLECTION_OFFSETS = {0, 1, -1, 2, -2, 3, -3, 4};
 
     /** 网格 BFS 四方向偏移（右、下、左、上），保证路点不斜切墙角。 */
     private static final int[] BFS_COL_OFFSETS = {1, 0, -1, 0};
@@ -130,25 +127,6 @@ final class AiTactics {
             }
         }
         return true;
-    }
-
-    /**
-     * 计算从起点指向目标的最接近八方向枚举。
-     *
-     * @param from 起点坐标，不能为空
-     * @param to 目标坐标，不能为空
-     * @return 最接近的八方向枚举，重合时返回 {@link Direction#NONE}
-     * @throws NullPointerException 如果起点或目标为空
-     */
-    static Direction directionToward(Vector2D from, Vector2D to) {
-        Objects.requireNonNull(from, "起点坐标不能为空");
-        Objects.requireNonNull(to, "目标坐标不能为空");
-        double dx = to.getX() - from.getX();
-        double dy = to.getY() - from.getY();
-        if (dx * dx + dy * dy <= 1e-12) {
-            return Direction.NONE;
-        }
-        return directionFromAngle(Math.atan2(dy, dx));
     }
 
     /**
@@ -543,8 +521,7 @@ final class AiTactics {
                     origin.getY(),
                     target.getX(),
                     target.getY(),
-                    candidateAngle,
-                    hitRadiusSquared
+                    candidateAngle
             );
             if (missDistSq <= hitRadiusSquared && missDistSq < bestMissDistanceSquared) {
                 bestMissDistanceSquared = missDistSq;
@@ -555,8 +532,7 @@ final class AiTactics {
     }
 
     /**
-     * 模拟单束射线沿指定角度推进并在首次撞墙处二分求得精确接触点、反射法线与剩余位移，
-     * 返回反射后弹道线段到目标中心的最小距离平方（未命中或发生二次撞墙前未命中返回正无穷）。
+     * 模拟单束射线沿指定角度推进，在首次撞墙处二分求得接触点，沿反射方向继续模拟至再次撞墙或耗尽射程。
      *
      * @param map 战术地图
      * @param originX 起点横坐标
@@ -564,8 +540,7 @@ final class AiTactics {
      * @param targetX 目标横坐标
      * @param targetY 目标纵坐标
      * @param angleRadians 初始发射角（弧度）
-     * @param hitRadiusSquared 判定命中的距离平方阈值
-     * @return 反射段距离目标的最小距离平方；未发生有效一跳命中时返回 {@link Double#POSITIVE_INFINITY}
+     * @return 反弹后弹道到目标中心的最小距离平方，未发生有效反弹时返回 {@link Double#POSITIVE_INFINITY}
      */
     private static double simulateOneBounceMinDistanceSquared(
             ArenaMap map,
@@ -573,8 +548,7 @@ final class AiTactics {
             double originY,
             double targetX,
             double targetY,
-            double angleRadians,
-            double hitRadiusSquared
+            double angleRadians
     ) {
         double bulletRadius = GameConfig.BULLET_RADIUS;
         if (intersectsAnyWall(map, originX, originY, bulletRadius)) {
@@ -698,8 +672,7 @@ final class AiTactics {
                 origin.getY(),
                 target.getX(),
                 target.getY(),
-                aimAngle,
-                hitRadiusSquared
+                aimAngle
         );
         return distSq <= hitRadiusSquared;
     }
@@ -870,21 +843,6 @@ final class AiTactics {
         double dx = px - projX;
         double dy = py - projY;
         return dx * dx + dy * dy;
-    }
-
-    /**
-     * 获取非静止八方向在顺时针数组中的索引位置。
-     *
-     * @param direction 目标方向
-     * @return 数组索引，未找到时返回 0
-     */
-    private static int indexOfDirection(Direction direction) {
-        for (int i = 0; i < CLOCKWISE_DIRECTIONS.length; i++) {
-            if (CLOCKWISE_DIRECTIONS[i] == direction) {
-                return i;
-            }
-        }
-        return 0;
     }
 
     /**

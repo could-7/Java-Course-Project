@@ -107,7 +107,7 @@
 
 ### 3. `com.tankarena.ai`（已完成 ✅）
 - [AiStrategy.java](../src/main/java/com/tankarena/ai/AiStrategy.java) & [AiController.java](../src/main/java/com/tankarena/ai/AiController.java) — 策略接口与人机控制器实现（实现 `TankController`，支持按 `AiDifficulty` 工厂创建与运行时动态切换策略）
-- [AiTactics.java](../src/main/java/com/tankarena/ai/AiTactics.java) — 战术几何工具（最近敌方检索、直线视野 LOS 射线、八方向递增偏转绕障、每 4° 采样 1 次墙面镜像反弹跳弹路径试探）
+- [AiTactics.java](../src/main/java/com/tankarena/ai/AiTactics.java) — 战术几何工具（最近敌方检索、直线视野 LOS 射线、24×15 网格四方向 BFS 寻路与基于真实碰撞半径和软余量的防振荡导航、每 4° 采样 1 次墙面镜像反弹跳弹路径试探）
 - [EasyAiStrategy.java](../src/main/java/com/tankarena/ai/EasyAiStrategy.java)、[NormalAiStrategy.java](../src/main/java/com/tankarena/ai/NormalAiStrategy.java)、[HardAiStrategy.java](../src/main/java/com/tankarena/ai/HardAiStrategy.java) — 简单（随机游走+八方向延迟射击）、普通（追踪绕障+近距切线拉扯+直线瞄准）、困难（精准射击+隔墙 1 次反弹跳弹+附近道具点争夺）
 - [AiMapTests.java](../src/test/java/com/tankarena/AiMapTests.java) — 完整覆盖 4 张官方地图、双阶段加载/兜底、7 类非法格式异常、三局两胜状态机、道具调度以及三档 AI 与隔墙跳弹预判断言
 
