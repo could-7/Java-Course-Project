@@ -208,7 +208,7 @@ public final class TextMapLoader implements MapLoader {
                         .map(path -> path.getFileName().toString())
                         .filter(name -> name.endsWith(".txt"))
                         .map(TextMapLoader::stripTxtExtension)
-                        .filter(id -> !id.isBlank())
+                        .filter(id -> VALID_MAP_ID_PATTERN.matcher(id).matches())
                         .forEach(ids::add);
             } catch (IOException ex) {
                 System.err.println("[TextMapLoader] 扫描外部地图目录失败，仅返回内置地图列表: " + ex.getMessage());
@@ -413,6 +413,7 @@ public final class TextMapLoader implements MapLoader {
      * 从代码内置兜底网格构造默认战场地图。
      *
      * @return 内置兜底默认地图
+     * @throws IllegalStateException 如果代码内置兜底地图定义非法
      */
     private static ArenaMap buildFallbackMap() {
         try {

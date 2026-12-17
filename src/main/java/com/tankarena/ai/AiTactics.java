@@ -167,7 +167,7 @@ final class AiTactics {
     }
 
     /**
-     * 判断坦克沿给定方向探测一段距离时是否会与附近 3×3 网格墙体碰撞。
+     * 判断坦克沿给定方向移动一段距离时，沿途采样点是否会与附近 3×3 网格墙体发生碰撞。
      *
      * @param map 当前战术地图，不能为空
      * @param from 坦克当前中心坐标，不能为空
@@ -183,10 +183,42 @@ final class AiTactics {
         if (!direction.isMoving()) {
             return false;
         }
-        double futureX = from.getX() + direction.getUnitX() * probeDistance;
-        double futureY = from.getY() + direction.getUnitY() * probeDistance;
-        double checkRadius = GameConfig.TANK_RADIUS + 2.0;
-        return intersectsAnyWall(map, futureX, futureY, checkRadius);
+        return !isSegmentClearForCircle(map, from, direction, probeDistance, GameConfig.TANK_RADIUS);
+    }
+
+    /**
+     * 判断从起点沿某方向移动 {@code distance} 像素的路径上，指定半径的圆是否全程不碰墙。
+     * 通过分段采样防止仅查终点时漏判墙角擦碰导致穿墙。
+     *
+     * @param map 战术地图
+     * @param from 起点坐标
+     * @param direction 移动方向
+     * @param distance 检测距离（像素）
+     * @param radius 圆形检测半径（像素）
+     * @return 全程不碰墙返回 {@code true}
+     */
+    private static boolean isSegmentClearForCircle(
+            ArenaMap map,
+            Vector2D from,
+            Direction direction,
+            double distance,
+            double radius
+    ) {
+        if (!direction.isMoving() || distance <= 0.0) {
+            return true;
+        }
+        int samples = Math.max(2, (int) Math.ceil(distance / 3.0));
+        double step = distance / samples;
+        double ux = direction.getUnitX();
+        double uy = direction.getUnitY();
+        for (int i = 1; i <= samples; i++) {
+            double sampleX = from.getX() + ux * (step * i);
+            double sampleY = from.getY() + uy * (step * i);
+            if (intersectsAnyWall(map, sampleX, sampleY, radius)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -205,19 +237,82 @@ final class AiTactics {
         Objects.requireNonNull(from, "自身坐标不能为空");
         Objects.requireNonNull(target, "目标坐标不能为空");
 
-        // 若直线可达且目标近在眼前，直接朝目标机动；否则先经网格 BFS 绕过掩体。
         Vector2D waypoint = findNextBfsWaypoint(map, from, target);
         return chooseNavigableDirection(map, from, waypoint, probeDistance);
     }
 
     /**
-     * 选择朝向给定局部目标且前方无墙体阻挡的最佳八方向（遇墙角时按 45° 递增偏转）。
+     * 在 24×15 网格上校验起点能否通过四方向 BFS 到达目标点所在的可通行格子。
+     *
+     * @param map 当前战术地图，不能为空
+     * @param from 起点逻辑坐标，不能为空
+     * @param target 目标逻辑坐标，不能为空
+     * @return 网格连通且目标不在墙内时返回 {@code true}
+     * @throws NullPointerException 如果任一参数为 {@code null}
+     */
+    static boolean isReachable(ArenaMap map, Vector2D from, Vector2D target) {
+        Objects.requireNonNull(map, "战术地图不能为空");
+        Objects.requireNonNull(from, "起点坐标不能为空");
+        Objects.requireNonNull(target, "目标坐标不能为空");
+
+        int cols = map.getColumns();
+        int rows = map.getRows();
+        int tileSize = map.getTileSize();
+        int startCol = clampIndex((int) Math.floor(from.getX() / tileSize), cols);
+        int startRow = clampIndex((int) Math.floor(from.getY() / tileSize), rows);
+        int goalCol = clampIndex((int) Math.floor(target.getX() / tileSize), cols);
+        int goalRow = clampIndex((int) Math.floor(target.getY() / tileSize), rows);
+
+        if (map.isWallAtTile(goalCol, goalRow)) {
+            return false;
+        }
+        if (startCol == goalCol && startRow == goalRow) {
+            return true;
+        }
+
+        int totalCells = cols * rows;
+        int startIdx = startRow * cols + startCol;
+        int goalIdx = goalRow * cols + goalCol;
+        int[] queue = new int[totalCells];
+        boolean[] visited = new boolean[totalCells];
+        int head = 0;
+        int tail = 0;
+        queue[tail++] = startIdx;
+        visited[startIdx] = true;
+
+        while (head < tail) {
+            int current = queue[head++];
+            if (current == goalIdx) {
+                return true;
+            }
+            int curCol = current % cols;
+            int curRow = current / cols;
+            for (int d = 0; d < 4; d++) {
+                int nextCol = curCol + BFS_COL_OFFSETS[d];
+                int nextRow = curRow + BFS_ROW_OFFSETS[d];
+                if (map.isWallAtTile(nextCol, nextRow)) {
+                    continue;
+                }
+                int nextIdx = nextRow * cols + nextCol;
+                if (!visited[nextIdx]) {
+                    visited[nextIdx] = true;
+                    queue[tail++] = nextIdx;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 在真实半径 {@link GameConfig#TANK_RADIUS} 合法的八方向中，选择移动后最接近路点的方向。
+     * 将 {@code TANK_RADIUS + 2px} 安全余量与长距离探测作为软优先层级而非硬拒绝条件，
+     * 既防止穿角侵入，也避免单格窄通道误判封死，并消除固定偏转顺序引起的局部两帧振荡。
      *
      * @param map 当前战术地图，不能为空
      * @param from 自身坐标，不能为空
      * @param target 局部路点坐标，不能为空
      * @param probeDistance 前向探测距离（像素）
-     * @return 可通行的八方向枚举，四周均被堵死时返回 {@link Direction#NONE}
+     * @return 最优可通行八方向枚举，四周均无法迈出合法一步时返回 {@link Direction#NONE}
      * @throws NullPointerException 如果地图、自身坐标或路点为空
      */
     static Direction chooseNavigableDirection(ArenaMap map, Vector2D from, Vector2D target, double probeDistance) {
@@ -225,19 +320,41 @@ final class AiTactics {
         Objects.requireNonNull(from, "自身坐标不能为空");
         Objects.requireNonNull(target, "目标坐标不能为空");
 
-        Direction ideal = directionToward(from, target);
-        if (!ideal.isMoving()) {
+        if (from.distanceTo(target) < 1e-6) {
             return Direction.NONE;
         }
-        int baseIndex = indexOfDirection(ideal);
-        for (int offset : DEFLECTION_OFFSETS) {
-            int candidateIndex = Math.floorMod(baseIndex + offset, CLOCKWISE_DIRECTIONS.length);
-            Direction candidate = CLOCKWISE_DIRECTIONS[candidateIndex];
-            if (!isDirectionBlocked(map, from, candidate, probeDistance)) {
-                return candidate;
+
+        double stepDistance = Math.min(
+                Math.max(1.0, probeDistance),
+                Math.max(3.5, GameConfig.TANK_MOVE_SPEED * GameConfig.FIXED_TIME_STEP * 1.5)
+        );
+        double realRadius = GameConfig.TANK_RADIUS;
+        double softRadius = GameConfig.TANK_RADIUS + 2.0;
+
+        Direction bestDirection = Direction.NONE;
+        double bestScore = Double.POSITIVE_INFINITY;
+
+        for (Direction candidate : CLOCKWISE_DIRECTIONS) {
+            // 硬约束：单步位移全程满足真实 15px 碰撞半径不碰墙，杜绝穿角侵入。
+            if (!isSegmentClearForCircle(map, from, candidate, stepDistance, realRadius)) {
+                continue;
+            }
+            double nextX = from.getX() + candidate.getUnitX() * stepDistance;
+            double nextY = from.getY() + candidate.getUnitY() * stepDistance;
+            double distToTarget = Math.hypot(target.getX() - nextX, target.getY() - nextY);
+
+            // 17px 安全余量与长距前瞻仅作为温和软惩罚，既鼓励居中远离墙角，又绝不迫使坦克背离路点来回振荡。
+            double penalty = 0.0;
+            if (!isSegmentClearForCircle(map, from, candidate, probeDistance, softRadius)) {
+                penalty = isSegmentClearForCircle(map, from, candidate, probeDistance, realRadius) ? 1.2 : 2.8;
+            }
+            double score = distToTarget + penalty;
+            if (score < bestScore) {
+                bestScore = score;
+                bestDirection = candidate;
             }
         }
-        return Direction.NONE;
+        return bestDirection;
     }
 
     /**
@@ -546,10 +663,6 @@ final class AiTactics {
                 if (segDistSq < bestDistSq) {
                     bestDistSq = segDistSq;
                 }
-                if (bestDistSq <= hitRadiusSquared) {
-                    // 已确认穿过命中圆后可继续看是否能找到更近点，但当前射线已经命中。
-                    return bestDistSq;
-                }
             }
 
             x = nextX;
@@ -557,6 +670,38 @@ final class AiTactics {
             traveled += step;
         }
         return bestDistSq;
+    }
+
+    /**
+     * 使用单束 1 次反弹射线复核指定瞄准角在当前双方坐标下是否仍命中目标碰撞圆（{@code 20px}）。
+     * 用于困难 AI 复核缓存跳弹角在自身或目标移动后是否依然有效，避免射出偏出弹道。
+     *
+     * @param map 战术地图，不能为空
+     * @param origin 自身当前坐标，不能为空
+     * @param target 目标当前坐标，不能为空
+     * @param aimAngle 待复核瞄准角（弧度）
+     * @return 仍命中目标碰撞圆返回 {@code true}
+     * @throws NullPointerException 如果地图、起点或目标为空
+     */
+    static boolean isOneBounceAngleHittingTarget(ArenaMap map, Vector2D origin, Vector2D target, double aimAngle) {
+        Objects.requireNonNull(map, "战术地图不能为空");
+        Objects.requireNonNull(origin, "发射起点不能为空");
+        Objects.requireNonNull(target, "目标坐标不能为空");
+        if (!Double.isFinite(aimAngle)) {
+            return false;
+        }
+        double hitRadius = GameConfig.TANK_RADIUS + GameConfig.BULLET_RADIUS;
+        double hitRadiusSquared = hitRadius * hitRadius;
+        double distSq = simulateOneBounceMinDistanceSquared(
+                map,
+                origin.getX(),
+                origin.getY(),
+                target.getX(),
+                target.getY(),
+                aimAngle,
+                hitRadiusSquared
+        );
+        return distSq <= hitRadiusSquared;
     }
 
     /**

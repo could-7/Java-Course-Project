@@ -125,7 +125,7 @@
 | `storage` | `ScoreRepository` 接口与文件实现解耦（依赖倒置）、Java NIO `Files` / `SeekableByteChannel` UTF-8 读写、损坏行跳过与 `Comparator` 多级链式排序 | [ScoreRepository.java](../src/main/java/com/tankarena/storage/ScoreRepository.java)、[FileScoreRepository.java](../src/main/java/com/tankarena/storage/FileScoreRepository.java)、[ScoreRecord.java](../src/main/java/com/tankarena/storage/ScoreRecord.java) |
 | `map` | 自定义受检异常 `MapParseException`、双阶段资源加载（外部 `Files` 优先 + `getResourceAsStream` 类路径回退 + 兜底默认地图）、`List.copyOf` 不可变领域对象与路径穿越防御 | [MapParseException.java](../src/main/java/com/tankarena/map/MapParseException.java)、[ArenaMap.java](../src/main/java/com/tankarena/map/ArenaMap.java)、[TextMapLoader.java](../src/main/java/com/tankarena/map/TextMapLoader.java) |
 | `match` | 有限状态机（`GameState` 五态流转与非法状态守卫）、`Optional` 表达可选刷新指令、固定随机种子实现确定性单元测试、观察者事件发布 | [MatchSession.java](../src/main/java/com/tankarena/match/MatchSession.java)、[PowerUpSpawner.java](../src/main/java/com/tankarena/match/PowerUpSpawner.java) |
-| `ai` | 策略模式运行时切换三档 AI、射线步进检测直线视野（LOS）、八方向递增偏转绕障、基于 AABB 最近点法线的 1 次墙面镜像反弹跳弹预判 | [AiController.java](../src/main/java/com/tankarena/ai/AiController.java)、[AiTactics.java](../src/main/java/com/tankarena/ai/AiTactics.java)、[HardAiStrategy.java](../src/main/java/com/tankarena/ai/HardAiStrategy.java) |
+| `ai` | 策略模式运行时切换三档 AI、射线步进检测直线视野（LOS）、24×15 网格四方向 BFS + 真实半径软余量防振荡导航、近距切线滞回、基于 AABB 最近点法线的 1 次反弹跳弹节流缓存与开火前单束复核 | [AiController.java](../src/main/java/com/tankarena/ai/AiController.java)、[AiTactics.java](../src/main/java/com/tankarena/ai/AiTactics.java)、[NormalAiStrategy.java](../src/main/java/com/tankarena/ai/NormalAiStrategy.java)、[HardAiStrategy.java](../src/main/java/com/tankarena/ai/HardAiStrategy.java) |
 | `test` | 纯 JDK `assert` 与 `-ea` 启用校验、`try-finally` 恢复全局静态开关状态、离屏 `BufferedImage` 像素断言、分模块无冲突测试组织 | [TestRunner.java](../src/test/java/com/tankarena/TestRunner.java)、[EngineTests.java](../src/test/java/com/tankarena/EngineTests.java)、[UiStorageTests.java](../src/test/java/com/tankarena/UiStorageTests.java) |
 
 ---
@@ -136,3 +136,11 @@
 - **测试命令**：`java -ea -cp "out/main;out/test" com.tankarena.TestRunner`
 - **测试结果**：`EngineTests`、`AiMapTests`、`UiStorageTests` 全部断言通过，退出码 `0`。
 - **离屏预览导出**：`java "-Djava.awt.headless=true" -cp out/main com.tankarena.ui.demo.UiScreensPreviewExporter <output-dir>` 成功导出 7 张 `960×648` PNG 验收图（含主菜单彩蛋与全部新增界面）。
+
+---
+
+## 五、PR #14 明确留到 M4 引擎联调的后续优化清单
+
+- **4px 离散采样擦角漏检**：M4 与成员 A `PhysicsEngine` / `CollisionResolver` 合流后，统一共享连续碰撞几何与法线口径；
+- **测试解析验证器的精确圆角模型**：M4 联调阶段可进一步对齐真实物理引擎圆角反弹精度；
+- **`HardAiStrategy` 真实道具追踪与性能压测**：接入 `GameWorld.getPowerUps()` 真实道具实体追踪、BFS 队列/访问数组缓冲复用以及 60 FPS 多 AI 压力测试。

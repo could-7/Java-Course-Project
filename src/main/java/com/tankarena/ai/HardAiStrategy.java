@@ -48,8 +48,11 @@ public final class HardAiStrategy implements AiStrategy {
     /** 补给点访问后的冷却时长（秒），确保 AI 离开刷新净距区后才会再次巡查。 */
     private static final double SUPPLY_VISIT_COOLDOWN_SECONDS = 12.0;
 
-    /** 跳弹射线重扫描节流间隔（秒），冷却期间复用缓存角度避免 60FPS 全量扫描开销。 */
+    /** 跳弹射线重扫描节流间隔（秒），冷却期间复用缓存角度（含无解结果）避免 60FPS 全量扫描开销。 */
     private static final double RICOCHET_SCAN_INTERVAL_SECONDS = 0.15;
+
+    /** 锁定补给点连续无明显接近时的最长超时时间（秒），防止异常障碍下永久锁死。 */
+    private static final double SUPPLY_STALL_TIMEOUT_SECONDS = 2.5;
 
     /** 当前对局使用的战术地图。 */
     private final ArenaMap map;
@@ -60,11 +63,23 @@ public final class HardAiStrategy implements AiStrategy {
     /** 当前锁定的补给巡查目标（引入目标滞回，到达前不频繁切点）。 */
     private Vector2D lockedSupplyTarget;
 
+    /** 锁定当前补给点后记录到的最近距离（用于检测无进展超时解锁）。 */
+    private double lockedSupplyBestDistance;
+
+    /** 锁定当前补给点且无进展的累计时长（秒）。 */
+    private double lockedSupplyStallSeconds;
+
     /** 距离下一次允许开火的剩余冷却时间（秒）。 */
     private double fireCooldownSeconds;
 
     /** 距离下一次允许重新扫描跳弹角的剩余节流时间（秒）。 */
     private double ricochetScanCooldownSeconds;
+
+    /** 是否已对当前目标完成至少一次跳弹扫描（保证无解结果同样遵守节流间隔）。 */
+    private boolean ricochetCacheInitialized;
+
+    /** 最近一次跳弹缓存对应的敌方坦克编号（目标切换时自动失效缓存）。 */
+    private String cachedTargetId;
 
     /** 最近一次扫描缓存的跳弹瞄准角（未命中时为 {@code NaN}）。 */
     private double cachedRicochetAngle;
@@ -79,8 +94,12 @@ public final class HardAiStrategy implements AiStrategy {
         this.map = Objects.requireNonNull(map, "战术地图不能为空");
         this.visitedSupplyCooldowns = new HashMap<>();
         this.lockedSupplyTarget = null;
+        this.lockedSupplyBestDistance = Double.POSITIVE_INFINITY;
+        this.lockedSupplyStallSeconds = 0.0;
         this.fireCooldownSeconds = 0.0;
         this.ricochetScanCooldownSeconds = 0.0;
+        this.ricochetCacheInitialized = false;
+        this.cachedTargetId = null;
         this.cachedRicochetAngle = Double.NaN;
     }
 
@@ -111,14 +130,23 @@ public final class HardAiStrategy implements AiStrategy {
             return ControlCommand.IDLE;
         }
 
+        Tank enemy = enemyOpt.get();
         Vector2D selfPos = self.getPosition();
-        Vector2D enemyPos = enemyOpt.get().getPosition();
-        Vector2D moveTarget = selectTacticalMoveTarget(selfPos, enemyPos);
+        Vector2D enemyPos = enemy.getPosition();
+        if (!enemy.getId().equals(cachedTargetId)) {
+            cachedTargetId = enemy.getId();
+            cachedRicochetAngle = Double.NaN;
+            ricochetCacheInitialized = false;
+            ricochetScanCooldownSeconds = 0.0;
+        }
+
+        Vector2D moveTarget = selectTacticalMoveTarget(selfPos, enemyPos, deltaSeconds);
         Direction moveDirection = AiTactics.choosePathDirection(map, selfPos, moveTarget, WALL_PROBE_DISTANCE);
 
         // 优先尝试满足炮弹半径净空的直线精准射击。
         if (AiTactics.hasClearLineOfSight(map, selfPos, enemyPos)) {
             cachedRicochetAngle = Double.NaN;
+            ricochetCacheInitialized = false;
             double directAngle = enemyPos.subtract(selfPos).angle();
             if (fireCooldownSeconds <= 0.0
                     && AiTactics.isTurretAligned(self, directAngle, TURRET_FIRE_TOLERANCE_RADIANS)) {
@@ -128,23 +156,34 @@ public final class HardAiStrategy implements AiStrategy {
             return ControlCommand.withAim(moveDirection, false, directAngle);
         }
 
-        // 直线视野被遮挡时，按节流间隔扫描一次 1 次反弹路径，冷却期间直接复用缓存角降低 CPU 消耗。
-        if (ricochetScanCooldownSeconds <= 0.0 || (!Double.isFinite(cachedRicochetAngle) && fireCooldownSeconds <= 0.0)) {
+        // 直线视野被遮挡时，按节流间隔扫描一次 1 次反弹路径；无解结果同样遵守节流冷却，避免每帧全量扫描。
+        if (!ricochetCacheInitialized || ricochetScanCooldownSeconds <= 0.0) {
             OptionalDouble scanned = AiTactics.findOneBounceAimAngle(map, selfPos, enemyPos);
             cachedRicochetAngle = scanned.isPresent() ? scanned.getAsDouble() : Double.NaN;
+            ricochetCacheInitialized = true;
             ricochetScanCooldownSeconds = RICOCHET_SCAN_INTERVAL_SECONDS;
         }
 
         if (Double.isFinite(cachedRicochetAngle)) {
             if (fireCooldownSeconds <= 0.0
                     && AiTactics.isTurretAligned(self, cachedRicochetAngle, TURRET_FIRE_TOLERANCE_RADIANS)) {
-                fireCooldownSeconds = FIRE_DECISION_COOLDOWN_SECONDS;
-                // 开火后立即请求下一周期重新评估，避免敌方移动后沿用陈旧跳弹角。
-                double firingAngle = cachedRicochetAngle;
-                ricochetScanCooldownSeconds = RICOCHET_SCAN_INTERVAL_SECONDS;
-                return ControlCommand.withAim(moveDirection, true, firingAngle);
+                // 开火前用当前真实坐标复核缓存跳弹角，避免自身或敌方位移后射出已偏离 20px 命中圆的陈旧角度。
+                if (AiTactics.isOneBounceAngleHittingTarget(map, selfPos, enemyPos, cachedRicochetAngle)) {
+                    fireCooldownSeconds = FIRE_DECISION_COOLDOWN_SECONDS;
+                    double firingAngle = cachedRicochetAngle;
+                    // 开火后立即失效缓存并在下一周期重扫，防止沿用已发弹道。
+                    cachedRicochetAngle = Double.NaN;
+                    ricochetCacheInitialized = false;
+                    ricochetScanCooldownSeconds = 0.0;
+                    return ControlCommand.withAim(moveDirection, true, firingAngle);
+                }
+                // 缓存角已失效：立即失效并等待重扫，不发射无效炮弹。
+                cachedRicochetAngle = Double.NaN;
+                ricochetCacheInitialized = false;
+                ricochetScanCooldownSeconds = 0.0;
+            } else {
+                return ControlCommand.withAim(moveDirection, false, cachedRicochetAngle);
             }
-            return ControlCommand.withAim(moveDirection, false, cachedRicochetAngle);
         }
 
         double fallbackAim = enemyPos.subtract(selfPos).angle();
@@ -173,27 +212,43 @@ public final class HardAiStrategy implements AiStrategy {
     }
 
     /**
-     * 在追击敌方与巡查未冷却的附近补给点之间选择本帧移动目标。
-     * 一旦到达锁定补给点，即对整个邻近补给点群施加访问冷却并切回追击敌方，
-     * 防止在相邻 {@code P} 点间永久往返并长期占用道具刷新安全净距。
+     * 在追击敌方与巡查未冷却且 BFS 可达的附近补给点之间选择本帧移动目标。
+     * 一旦到达锁定补给点，即对整个邻近补给点群施加访问冷却并切回追击敌方；
+     * 若锁定点不可达或长时间无进展，则自动解锁并记入冷却，杜绝永久锁死。
      *
      * @param selfPos 自身坐标
      * @param enemyPos 敌方坐标
+     * @param deltaSeconds 本帧时间步长（秒）
      * @return 选定的战术移动目标坐标
      */
-    private Vector2D selectTacticalMoveTarget(Vector2D selfPos, Vector2D enemyPos) {
+    private Vector2D selectTacticalMoveTarget(Vector2D selfPos, Vector2D enemyPos, double deltaSeconds) {
         List<Vector2D> powerUpSpawns = map.getPowerUpSpawns();
         if (powerUpSpawns.isEmpty()) {
             return enemyPos;
         }
 
-        // 若已经到达当前锁定补给点，对邻近一整组 P 点施加冷却并立即转向敌方，让出刷新净距。
+        // 若已经到达当前锁定补给点，或长时间无法接近，则施加冷却并切回追击敌方。
         if (lockedSupplyTarget != null) {
-            if (selfPos.distanceTo(lockedSupplyTarget) <= SUPPLY_ARRIVAL_RADIUS) {
+            double currentDist = selfPos.distanceTo(lockedSupplyTarget);
+            if (currentDist <= SUPPLY_ARRIVAL_RADIUS) {
                 markNearbySupplyClusterVisited(lockedSupplyTarget, powerUpSpawns);
-                lockedSupplyTarget = null;
+                clearLockedSupplyTarget();
+            } else if (!AiTactics.isReachable(map, selfPos, lockedSupplyTarget)) {
+                visitedSupplyCooldowns.put(lockedSupplyTarget, SUPPLY_VISIT_COOLDOWN_SECONDS);
+                clearLockedSupplyTarget();
             } else {
-                return lockedSupplyTarget;
+                if (currentDist < lockedSupplyBestDistance - 1.0) {
+                    lockedSupplyBestDistance = currentDist;
+                    lockedSupplyStallSeconds = 0.0;
+                } else {
+                    lockedSupplyStallSeconds += deltaSeconds;
+                }
+                if (lockedSupplyStallSeconds >= SUPPLY_STALL_TIMEOUT_SECONDS) {
+                    visitedSupplyCooldowns.put(lockedSupplyTarget, SUPPLY_VISIT_COOLDOWN_SECONDS);
+                    clearLockedSupplyTarget();
+                } else {
+                    return lockedSupplyTarget;
+                }
             }
         }
 
@@ -213,7 +268,7 @@ public final class HardAiStrategy implements AiStrategy {
                 continue;
             }
             double dist = selfPos.distanceTo(spawn);
-            if (dist < bestSupplyDist && dist < enemyDistance) {
+            if (dist < bestSupplyDist && dist < enemyDistance && AiTactics.isReachable(map, selfPos, spawn)) {
                 bestSupplyDist = dist;
                 nearestAvailable = spawn;
             }
@@ -221,9 +276,20 @@ public final class HardAiStrategy implements AiStrategy {
 
         if (nearestAvailable != null) {
             lockedSupplyTarget = nearestAvailable;
+            lockedSupplyBestDistance = bestSupplyDist;
+            lockedSupplyStallSeconds = 0.0;
             return lockedSupplyTarget;
         }
         return enemyPos;
+    }
+
+    /**
+     * 清除当前锁定的补给巡查目标及其无进展超时计时器。
+     */
+    private void clearLockedSupplyTarget() {
+        lockedSupplyTarget = null;
+        lockedSupplyBestDistance = Double.POSITIVE_INFINITY;
+        lockedSupplyStallSeconds = 0.0;
     }
 
     /**

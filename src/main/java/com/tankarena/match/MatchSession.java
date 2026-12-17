@@ -50,6 +50,9 @@ public final class MatchSession {
     /** 整场对局累计的有效战斗时长（秒，暂停期间不累加）。 */
     private double matchElapsedSeconds;
 
+    /** 当前是否正处于结算事件同步广播期间（用于阻止跨回调重入结算）。 */
+    private boolean publishingResults;
+
     /**
      * 创建新的对局会话，初始状态为 {@link GameState#MENU}。
      *
@@ -70,6 +73,7 @@ public final class MatchSession {
         this.matchWinner = null;
         this.roundElapsedSeconds = 0.0;
         this.matchElapsedSeconds = 0.0;
+        this.publishingResults = false;
     }
 
     /**
@@ -146,7 +150,7 @@ public final class MatchSession {
      */
     public boolean evaluateRoundOutcome(List<Tank> tanks) {
         Objects.requireNonNull(tanks, "坦克列表不能为空");
-        if (state != GameState.PLAYING) {
+        if (state != GameState.PLAYING || publishingResults) {
             return false;
         }
 
@@ -187,11 +191,15 @@ public final class MatchSession {
      * @throws IllegalStateException 如果当前不处于 {@link GameState#PLAYING} 状态
      */
     public void finishRound(Team winnerTeam) {
+        if (publishingResults) {
+            throw new IllegalStateException("结算事件广播期间禁止重入调用 finishRound");
+        }
         if (state != GameState.PLAYING) {
             throw new IllegalStateException("仅允许在 PLAYING 状态下结算回合，当前状态: " + state);
         }
 
-        // 先完成全部内部状态更新，再同步分发事件，防止监听器回调读取旧状态或重入重复计分。
+        // 先完成全部内部状态更新，并预先构造不可变事件快照，再同步分发事件，
+        // 防止监听器回调中调用 startMatch()/startNextRound() 篡改后续事件载荷或重入计分。
         this.lastRoundWinner = winnerTeam;
         if (winnerTeam == Team.BLUE) {
             blueWins++;
@@ -201,18 +209,26 @@ public final class MatchSession {
 
         boolean reachedMatchWin = blueWins >= rule.getRoundsToWin() || redWins >= rule.getRoundsToWin();
         String roundDetail = buildRoundSummary(winnerTeam);
-        String matchDetail = null;
+        GameEvent roundEvent = GameEvent.roundEnded(winnerTeam, roundDetail);
+        GameEvent matchEvent = null;
         if (reachedMatchWin) {
-            this.matchWinner = blueWins >= rule.getRoundsToWin() ? Team.BLUE : Team.RED;
+            Team resolvedMatchWinner = blueWins >= rule.getRoundsToWin() ? Team.BLUE : Team.RED;
+            this.matchWinner = resolvedMatchWinner;
             this.state = GameState.MATCH_OVER;
-            matchDetail = matchWinner.getDisplayName() + "以 " + blueWins + ":" + redWins + " 赢得整场对局";
+            String matchDetail = resolvedMatchWinner.getDisplayName() + "以 " + blueWins + ":" + redWins + " 赢得整场对局";
+            matchEvent = GameEvent.matchEnded(resolvedMatchWinner, matchDetail);
         } else {
             this.state = GameState.ROUND_OVER;
         }
 
-        eventBus.publish(GameEvent.roundEnded(winnerTeam, roundDetail));
-        if (reachedMatchWin) {
-            eventBus.publish(GameEvent.matchEnded(matchWinner, matchDetail));
+        publishingResults = true;
+        try {
+            eventBus.publish(roundEvent);
+            if (matchEvent != null) {
+                eventBus.publish(matchEvent);
+            }
+        } finally {
+            publishingResults = false;
         }
     }
 

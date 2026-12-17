@@ -65,6 +65,7 @@ public final class AiMapTests {
         testPowerUpSpawnerScheduling();
         testAiStrategiesTurretAlignmentAndRicochetGeometry();
         testAiNavigationAntiOscillationAndSupplyCooldown();
+        testRoundTwoReviewRegressions();
         System.out.println("[PASS] AiMapTests 全部断言通过");
     }
 
@@ -383,6 +384,7 @@ public final class AiMapTests {
         GameWorld openWorld = new GameWorld();
         Tank blueOpen = new Tank("p1", Team.BLUE, Vector2D.of(120.0, 100.0));
         Tank redOpen = new Tank("ai-1", Team.RED, Vector2D.of(480.0, 100.0));
+        redOpen.setTurretAngle(0.0);
         openWorld.addTank(blueOpen);
         openWorld.addTank(redOpen);
 
@@ -543,6 +545,247 @@ public final class AiMapTests {
                 : "困难 AI 巡查 P 点进入冷却后应立即转向敌方，而非在 (460,300)-(500,300) 往返，当前位置: "
                 + redFortress.getPosition();
         assert spawnedAtLeastOnce : "困难 AI 离开 P 点净距区后，PowerUpSpawner 应能正常刷出道具";
+    }
+
+    /**
+     * PR #14 Round 2 专项回归测试：
+     * 1. MatchSession 终局 ROUND_ENDED 回调中同步调 startMatch() 仍正确广播原胜者并拦截重入；
+     * 2. 三组官方地图导航反例（01_crossfire (336,168)、04_twin_pillars (396,176) 防穿角与切线滞回、
+     *    01_crossfire 中央通道 (480,296) 脱困与不堵道具）；
+     * 3. HardAiStrategy 隔墙不可达 P 点不锁死，以及缓存跳弹角位移失效后开火前复核拦截；
+     * 4. TextMapLoader.listAvailableMapIds() 过滤非法文件名与 tileSize=32 的 ArenaMap.toString()。
+     */
+    private static void testRoundTwoReviewRegressions() {
+        TextMapLoader loader = new TextMapLoader(resolveProjectMapsDirectory());
+        double dt = GameConfig.FIXED_TIME_STEP;
+
+        // 1. MatchSession 终局事件快照与防重入：ROUND_ENDED 回调内同步调用 startMatch()，MATCH_ENDED 仍携带原胜者 BLUE。
+        ArenaMap crossfire = loader.loadOrDefault("01_crossfire");
+        GameEventBus bus = new GameEventBus();
+        MatchSession session = new MatchSession(MatchRule.oneVsOne(AiDifficulty.NORMAL), crossfire, bus);
+        List<GameEvent> matchEndEvents = new ArrayList<>();
+        AtomicInteger reentrantBlockedCount = new AtomicInteger(0);
+        bus.subscribe(GameEventType.ROUND_ENDED, event -> {
+            if (session.getState() == GameState.MATCH_OVER) {
+                try {
+                    session.finishRound(Team.RED);
+                } catch (IllegalStateException expected) {
+                    reentrantBlockedCount.incrementAndGet();
+                }
+                session.startMatch();
+            }
+        });
+        bus.subscribe(GameEventType.MATCH_ENDED, matchEndEvents::add);
+        session.startMatch();
+        session.finishRound(Team.BLUE);
+        session.startNextRound();
+        session.finishRound(Team.BLUE);
+        assert reentrantBlockedCount.get() == 1 : "广播期间重入调用 finishRound() 应被拦截";
+        assert matchEndEvents.size() == 1 && matchEndEvents.get(0).getTeam() == Team.BLUE
+                : "即使 ROUND_ENDED 回调调用了 startMatch()，后续 MATCH_ENDED 仍应广播原胜者 BLUE";
+
+        // 2A. 导航反例 1：01_crossfire AI (336, 168) 追踪 (100, 300) 无两帧振荡且全程不穿墙（>= 15px）。
+        GameWorld cfWorld = new GameWorld();
+        Tank cfBlue = new Tank("p1", Team.BLUE, Vector2D.of(100.0, 300.0));
+        Tank cfRed = new Tank("ai-cf", Team.RED, Vector2D.of(336.0, 168.0));
+        cfWorld.addTank(cfBlue);
+        cfWorld.addTank(cfRed);
+        NormalAiStrategy cfNormal = new NormalAiStrategy(crossfire);
+        int cfTwoFrameOscillations = 0;
+        Vector2D cfPrevPrev = cfRed.getPosition();
+        Vector2D cfPrev = cfRed.getPosition();
+        for (int frame = 0; frame < 300; frame++) {
+            ControlCommand cmd = cfNormal.computeCommand(cfRed, cfWorld, dt);
+            Vector2D next = cfRed.getPosition().add(cmd.getMoveVector().scale(GameConfig.TANK_MOVE_SPEED * dt));
+            cfRed.setPosition(next);
+            double minWallDist = minDistanceToWalls(crossfire, next);
+            assert minWallDist >= GameConfig.TANK_RADIUS - 0.05
+                    : "01_crossfire 导航第 " + frame + " 帧发生穿墙，最小墙距=" + minWallDist;
+            if (frame >= 2 && next.distanceTo(cfPrevPrev) < 0.25 && next.distanceTo(cfPrev) > 0.5) {
+                cfTwoFrameOscillations++;
+            }
+            cfPrevPrev = cfPrev;
+            cfPrev = next;
+        }
+        assert cfTwoFrameOscillations == 0 : "01_crossfire (336,168) 导航不得出现两帧振荡，次数=" + cfTwoFrameOscillations;
+        assert cfRed.getPosition().distanceTo(cfBlue.getPosition()) < 180.0
+                : "01_crossfire AI 应明显接近目标，当前位置=" + cfRed.getPosition();
+
+        // 2B. 导航反例 2：04_twin_pillars (396, 176) 追踪 (100, 300)，全程最小墙距 >= 15px 且无 140px 临界振荡。
+        ArenaMap twinPillars = loader.loadOrDefault("04_twin_pillars");
+        GameWorld tpWorld = new GameWorld();
+        Tank tpBlue = new Tank("p1", Team.BLUE, Vector2D.of(100.0, 300.0));
+        Tank tpRed = new Tank("ai-tp", Team.RED, Vector2D.of(396.0, 176.0));
+        tpWorld.addTank(tpBlue);
+        tpWorld.addTank(tpRed);
+        NormalAiStrategy tpNormal = new NormalAiStrategy(twinPillars);
+        int tpTwoFrameOscillations = 0;
+        Vector2D tpPrevPrev = tpRed.getPosition();
+        Vector2D tpPrev = tpRed.getPosition();
+        for (int frame = 0; frame < 300; frame++) {
+            ControlCommand cmd = tpNormal.computeCommand(tpRed, tpWorld, dt);
+            Vector2D next = tpRed.getPosition().add(cmd.getMoveVector().scale(GameConfig.TANK_MOVE_SPEED * dt));
+            tpRed.setPosition(next);
+            double minWallDist = minDistanceToWalls(twinPillars, next);
+            assert minWallDist >= GameConfig.TANK_RADIUS - 0.05
+                    : "04_twin_pillars 第 " + frame + " 帧发生穿角侵入，最小墙距=" + minWallDist;
+            if (frame >= 2 && next.distanceTo(tpPrevPrev) < 0.25 && next.distanceTo(tpPrev) > 0.5) {
+                tpTwoFrameOscillations++;
+            }
+            tpPrevPrev = tpPrev;
+            tpPrev = next;
+        }
+        assert tpTwoFrameOscillations == 0 : "04_twin_pillars 切线滞回后不得出现两帧振荡，次数=" + tpTwoFrameOscillations;
+
+        // 2C. 导航反例 3：01_crossfire 中央通道 (480, 296) 距上墙 16px，不得卡死返回 NONE 且不堵道具刷新。
+        GameWorld corridorWorld = new GameWorld();
+        Tank corBlue = new Tank("p1", Team.BLUE, Vector2D.of(100.0, 300.0));
+        Tank corRed = new Tank("ai-cor", Team.RED, Vector2D.of(480.0, 296.0));
+        corridorWorld.addTank(corBlue);
+        corridorWorld.addTank(corRed);
+        NormalAiStrategy corAi = new NormalAiStrategy(crossfire);
+        PowerUpSpawner corSpawner = new PowerUpSpawner(crossfire, 1.0, 2, new Random(3L));
+        boolean corridorSpawned = false;
+        ControlCommand firstCorridorCmd = corAi.computeCommand(corRed, corridorWorld, dt);
+        assert firstCorridorCmd.getMoveDirection().isMoving()
+                : "01_crossfire 中央合法通道 (480,296) 不得被 17px 硬拒绝导致原地卡死";
+        for (int frame = 0; frame < 180; frame++) {
+            ControlCommand cmd = frame == 0 ? firstCorridorCmd : corAi.computeCommand(corRed, corridorWorld, dt);
+            Vector2D next = corRed.getPosition().add(cmd.getMoveVector().scale(GameConfig.TANK_MOVE_SPEED * dt));
+            corRed.setPosition(next);
+            if (corSpawner.update(dt, 0, List.of(corBlue.getPosition(), corRed.getPosition())).isPresent()) {
+                corridorSpawned = true;
+            }
+        }
+        assert corRed.getPosition().distanceTo(Vector2D.of(480.0, 296.0)) > 60.0
+                : "中央通道 AI 应顺利脱困移动，当前位置=" + corRed.getPosition();
+        assert corridorSpawned : "中央通道 AI 脱困后 PowerUpSpawner 应能正常刷新道具";
+
+        // 3. HardAiStrategy 隔墙不可达 P 点不锁死。
+        List<String> sealedLines = new ArrayList<>();
+        sealedLines.add("########################");
+        for (int r = 1; r < 14; r++) {
+            if (r == 2) {
+                sealedLines.add("#......###.............#");
+            } else if (r == 3) {
+                sealedLines.add("#......#P#.............#");
+            } else if (r == 4) {
+                sealedLines.add("#......###.............#");
+            } else if (r == 7) {
+                sealedLines.add("#.1.................2..#");
+            } else {
+                sealedLines.add("#......................#");
+            }
+        }
+        sealedLines.add("########################");
+        ArenaMap sealedMap;
+        try {
+            sealedMap = TextMapLoader.parseLines("sealed_supply", "密闭补给测试图", sealedLines);
+        } catch (MapParseException ex) {
+            throw new AssertionError("构造密闭补给地图失败", ex);
+        }
+        GameWorld sealedWorld = new GameWorld();
+        Tank sealedBlue = new Tank("p1", Team.BLUE, Vector2D.of(800.0, 300.0));
+        Tank sealedRed = new Tank("ai-sealed", Team.RED, Vector2D.of(220.0, 140.0));
+        sealedWorld.addTank(sealedBlue);
+        sealedWorld.addTank(sealedRed);
+        HardAiStrategy sealedHard = new HardAiStrategy(sealedMap);
+        for (int frame = 0; frame < 60; frame++) {
+            ControlCommand cmd = sealedHard.computeCommand(sealedRed, sealedWorld, dt);
+            sealedRed.setPosition(sealedRed.getPosition().add(cmd.getMoveVector().scale(GameConfig.TANK_MOVE_SPEED * dt)));
+        }
+        assert sealedRed.getPosition().getX() > 260.0
+                : "隔墙不可达的 P 点不应锁死 HardAiStrategy，应转向追击右侧敌方，当前位置=" + sealedRed.getPosition();
+
+        // 4. HardAiStrategy 跳弹缓存开火前复核：原缓存角因位移失效后不得射出无效弹道。
+        List<String> wallLines = new ArrayList<>();
+        wallLines.add("########################");
+        for (int r = 1; r < 14; r++) {
+            if (r == 7) {
+                wallLines.add("#.1.........#.......2..#");
+            } else if (r >= 5 && r <= 9) {
+                wallLines.add("#...........#..........#");
+            } else {
+                wallLines.add("#......................#");
+            }
+        }
+        wallLines.add("########################");
+        ArenaMap wallMap;
+        try {
+            wallMap = TextMapLoader.parseLines("cache_verify", "跳弹缓存复核图", wallLines);
+        } catch (MapParseException ex) {
+            throw new AssertionError("构造跳弹缓存复核地图失败", ex);
+        }
+        GameWorld cacheWorld = new GameWorld();
+        Tank cacheBlue = new Tank("p1", Team.BLUE, Vector2D.of(300.0, 235.0));
+        Tank cacheRed = new Tank("ai-cache", Team.RED, Vector2D.of(640.0, 260.0));
+        cacheRed.setTurretAngle(0.0);
+        cacheWorld.addTank(cacheBlue);
+        cacheWorld.addTank(cacheRed);
+        HardAiStrategy cacheHard = new HardAiStrategy(wallMap);
+        ControlCommand cachedCmd = cacheHard.computeCommand(cacheRed, cacheWorld, dt);
+        assert cachedCmd.hasExplicitAimAngle() && !cachedCmd.isFiring() : "首帧应扫描缓存跳弹角并先转向";
+        double cachedAngle = cachedCmd.getAimAngleRadians();
+        // 模拟目标大幅位移使缓存角失效，并将炮塔直接对准旧缓存角，验证开火前复核拦截无效射击。
+        cacheBlue.setPosition(Vector2D.of(300.0, 360.0));
+        cacheRed.setTurretAngle(cachedAngle);
+        ControlCommand afterMoveCmd = cacheHard.computeCommand(cacheRed, cacheWorld, dt);
+        assert !afterMoveCmd.isFiring() : "缓存跳弹角在目标位移后已偏离 20px 命中圆，开火前复核应拦截发射";
+
+        // 5. TextMapLoader.listAvailableMapIds() 过滤非法文件名 & tileSize=32 的 ArenaMap.toString()。
+        Path tempFilterDir = null;
+        try {
+            tempFilterDir = Files.createTempDirectory("tankarena-filter-test-");
+            Files.writeString(tempFilterDir.resolve("valid_map-9.txt"), "", StandardCharsets.UTF_8);
+            Files.writeString(tempFilterDir.resolve("bad.name.txt"), "", StandardCharsets.UTF_8);
+            Files.writeString(tempFilterDir.resolve("中文地图.txt"), "", StandardCharsets.UTF_8);
+            List<String> listed = new TextMapLoader(tempFilterDir).listAvailableMapIds();
+            assert listed.contains("valid_map-9") : "合法白名单文件名应被列出";
+            assert !listed.contains("bad.name") && !listed.contains("中文地图")
+                    : "不符合 [A-Za-z0-9_-]+ 白名单的文件名不应出现在可用地图列表中";
+        } catch (IOException ex) {
+            throw new AssertionError("地图列表过滤测试失败", ex);
+        } finally {
+            if (tempFilterDir != null) {
+                deleteDirectoryQuietly(tempFilterDir);
+            }
+        }
+
+        ArenaMap customTileMap = new ArenaMap(
+                "custom_tile",
+                "自定义瓦片图",
+                GameConfig.GRID_COLUMNS,
+                GameConfig.GRID_ROWS,
+                32,
+                crossfire.getGridRows(),
+                crossfire.getWallBounds(),
+                crossfire.getPlayerOneSpawn(),
+                crossfire.getPlayerTwoSpawn(),
+                crossfire.getExtraEnemySpawns(),
+                crossfire.getPowerUpSpawns(),
+                crossfire.getOpenFloorCenters()
+        );
+        assert customTileMap.toString().contains("tileSize=32")
+                : "自定义 tileSize=32 时 ArenaMap.toString() 应输出 tileSize=32，实际=" + customTileMap;
+    }
+
+    /**
+     * 计算指定坐标到地图所有墙体矩形边缘的最小欧氏距离（用于断言 AI 导航全程不穿墙）。
+     *
+     * @param map 战术地图
+     * @param position 待检测圆心坐标
+     * @return 最小墙体距离（像素）
+     */
+    private static double minDistanceToWalls(ArenaMap map, Vector2D position) {
+        double minDist = Double.POSITIVE_INFINITY;
+        for (RectBounds wall : map.getWallBounds()) {
+            Vector2D closest = wall.closestPointTo(position);
+            double dist = position.distanceTo(closest);
+            if (dist < minDist) {
+                minDist = dist;
+            }
+        }
+        return minDist;
     }
 
     /**

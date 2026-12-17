@@ -18,8 +18,11 @@ import java.util.Optional;
  */
 public final class NormalAiStrategy implements AiStrategy {
 
-    /** 期望与敌方保持的最小安全交战距离（像素）。 */
-    private static final double MIN_ENGAGEMENT_DISTANCE = 140.0;
+    /** 进入横向切线拉扯的近距阈值（像素，与退出阈值构成滞回区间防止临界点振荡）。 */
+    private static final double STRAFE_ENTER_DISTANCE = 128.0;
+
+    /** 退出横向切线拉扯、恢复 BFS 追击的远距阈值（像素）。 */
+    private static final double STRAFE_EXIT_DISTANCE = 152.0;
 
     /** 普通 AI 的稳定开火冷却（秒）。 */
     private static final double FIRE_DECISION_COOLDOWN_SECONDS = 0.65;
@@ -36,6 +39,9 @@ public final class NormalAiStrategy implements AiStrategy {
     /** 距离下一次允许开火的剩余冷却时间（秒）。 */
     private double fireCooldownSeconds;
 
+    /** 当前是否处于近距横向切线机动状态（配合滞回区间避免在阈值两侧两帧振荡）。 */
+    private boolean strafingMode;
+
     /**
      * 创建普通难度 AI 策略。
      *
@@ -45,6 +51,7 @@ public final class NormalAiStrategy implements AiStrategy {
     public NormalAiStrategy(ArenaMap map) {
         this.map = Objects.requireNonNull(map, "战术地图不能为空");
         this.fireCooldownSeconds = 0.0;
+        this.strafingMode = false;
     }
 
     /**
@@ -79,9 +86,15 @@ public final class NormalAiStrategy implements AiStrategy {
         double aimAngle = enemyPos.subtract(selfPos).angle();
         boolean clearLineOfSight = AiTactics.hasClearLineOfSight(map, selfPos, enemyPos);
 
-        // 清晰视野且距离过近时横向切线机动，避免贴脸硬拼；其余情况通过网格 BFS 绕障追击。
+        // 清晰视野且进入滞回近距区时横向切线机动，拉开至退出阈值或失去视野后恢复 BFS 追击，杜绝阈值两帧振荡。
+        if (!clearLineOfSight || distance > STRAFE_EXIT_DISTANCE) {
+            strafingMode = false;
+        } else if (distance < STRAFE_ENTER_DISTANCE) {
+            strafingMode = true;
+        }
+
         Direction moveDirection;
-        if (clearLineOfSight && distance < MIN_ENGAGEMENT_DISTANCE) {
+        if (strafingMode) {
             Vector2D strafeTarget = selfPos.add(
                     Vector2D.fromAngle(aimAngle + Math.PI / 2.0).scale(GameConfig.TILE_SIZE * 2.0)
             );
