@@ -24,6 +24,9 @@ public final class NormalAiStrategy implements AiStrategy {
     /** 退出横向切线拉扯、恢复 BFS 追击的远距阈值（像素）。 */
     private static final double STRAFE_EXIT_DISTANCE = 152.0;
 
+    /** 横移期间连续失去视野多久后恢复追击（秒），用于过滤墙角的短暂遮挡。 */
+    private static final double STRAFE_LOS_LOSS_DELAY_SECONDS = 0.18;
+
     /** 普通 AI 的稳定开火冷却（秒）。 */
     private static final double FIRE_DECISION_COOLDOWN_SECONDS = 0.65;
 
@@ -42,6 +45,12 @@ public final class NormalAiStrategy implements AiStrategy {
     /** 当前是否处于近距横向切线机动状态（配合滞回区间避免在阈值两侧两帧振荡）。 */
     private boolean strafingMode;
 
+    /** 横移期间视线连续被遮挡的时长（秒）。 */
+    private double sightLossSeconds;
+
+    /** 当前横移是否沿反向切线进行，避免绕开墙角后立即折返。 */
+    private boolean reverseStrafe;
+
     /**
      * 创建普通难度 AI 策略。
      *
@@ -52,6 +61,8 @@ public final class NormalAiStrategy implements AiStrategy {
         this.map = Objects.requireNonNull(map, "战术地图不能为空");
         this.fireCooldownSeconds = 0.0;
         this.strafingMode = false;
+        this.sightLossSeconds = 0.0;
+        this.reverseStrafe = false;
     }
 
     /**
@@ -77,6 +88,8 @@ public final class NormalAiStrategy implements AiStrategy {
 
         Optional<Tank> enemyOpt = AiTactics.findNearestEnemy(self, world);
         if (enemyOpt.isEmpty()) {
+            strafingMode = false;
+            sightLossSeconds = 0.0;
             return ControlCommand.IDLE;
         }
 
@@ -86,19 +99,30 @@ public final class NormalAiStrategy implements AiStrategy {
         double aimAngle = enemyPos.subtract(selfPos).angle();
         boolean clearLineOfSight = AiTactics.hasClearLineOfSight(map, selfPos, enemyPos);
 
-        // 清晰视野且进入滞回近距区时横向切线机动，拉开至退出阈值或失去视野后恢复 BFS 追击，杜绝阈值两帧振荡。
-        if (!clearLineOfSight || distance > STRAFE_EXIT_DISTANCE) {
+        // 仅对横移退出做视野防抖，开火仍要求本帧视线畅通。
+        sightLossSeconds = strafingMode && !clearLineOfSight ? sightLossSeconds + deltaSeconds : 0.0;
+        if (distance > STRAFE_EXIT_DISTANCE || sightLossSeconds >= STRAFE_LOS_LOSS_DELAY_SECONDS) {
             strafingMode = false;
-        } else if (distance < STRAFE_ENTER_DISTANCE) {
+        } else if (!strafingMode && clearLineOfSight && distance < STRAFE_ENTER_DISTANCE) {
             strafingMode = true;
+            reverseStrafe = false;
         }
 
         Direction moveDirection;
         if (strafingMode) {
-            Vector2D strafeTarget = selfPos.add(
-                    Vector2D.fromAngle(aimAngle + Math.PI / 2.0).scale(GameConfig.TILE_SIZE * 2.0)
-            );
-            moveDirection = AiTactics.chooseNavigableDirection(map, selfPos, strafeTarget, WALL_PROBE_DISTANCE);
+            double angle = aimAngle + (reverseStrafe ? -Math.PI / 2.0 : Math.PI / 2.0);
+            Vector2D tangent = Vector2D.fromAngle(angle).scale(GameConfig.TILE_SIZE * 2.0);
+            moveDirection = AiTactics.chooseNavigableDirection(map, selfPos, selfPos.add(tangent), WALL_PROBE_DISTANCE);
+            // 墙角处优先选下一步仍能看见敌人的切线，避免横移进掩体后沿原路折返。
+            if (clearLineOfSight && !keepsLineOfSight(selfPos, enemyPos, moveDirection)) {
+                Direction opposite = AiTactics.chooseNavigableDirection(
+                        map, selfPos, selfPos.subtract(tangent), WALL_PROBE_DISTANCE
+                );
+                if (keepsLineOfSight(selfPos, enemyPos, opposite)) {
+                    moveDirection = opposite;
+                    reverseStrafe = !reverseStrafe;
+                }
+            }
         } else {
             moveDirection = AiTactics.choosePathDirection(map, selfPos, enemyPos, WALL_PROBE_DISTANCE);
         }
@@ -112,5 +136,19 @@ public final class NormalAiStrategy implements AiStrategy {
         }
 
         return ControlCommand.withAim(moveDirection, false, aimAngle);
+    }
+
+    /**
+     * 按物理引擎的固定步长预测横移一步后能否继续直视敌人。
+     *
+     * @param position 自身当前坐标
+     * @param target 敌人坐标
+     * @param direction 待尝试的移动方向
+     * @return 移动后视线仍畅通时返回 {@code true}
+     */
+    private boolean keepsLineOfSight(Vector2D position, Vector2D target, Direction direction) {
+        double distance = GameConfig.TANK_MOVE_SPEED * GameConfig.FIXED_TIME_STEP;
+        Vector2D step = Vector2D.of(direction.getUnitX() * distance, direction.getUnitY() * distance);
+        return AiTactics.hasClearLineOfSight(map, position.add(step), target);
     }
 }
