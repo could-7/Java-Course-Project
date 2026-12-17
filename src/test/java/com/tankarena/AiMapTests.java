@@ -66,6 +66,8 @@ public final class AiMapTests {
         testAiStrategiesTurretAlignmentAndRicochetGeometry();
         testAiNavigationAntiOscillationAndSupplyCooldown();
         testRoundTwoReviewRegressions();
+        testSupplyStallTimeout();
+        testCornerLineOfSight();
         System.out.println("[PASS] AiMapTests 全部断言通过");
     }
 
@@ -567,12 +569,13 @@ public final class AiMapTests {
         AtomicInteger reentrantBlockedCount = new AtomicInteger(0);
         bus.subscribe(GameEventType.ROUND_ENDED, event -> {
             if (session.getState() == GameState.MATCH_OVER) {
+                session.startMatch();
+                assert session.getState() == GameState.PLAYING : "重入前新对局应已进入战斗状态";
                 try {
                     session.finishRound(Team.RED);
                 } catch (IllegalStateException expected) {
                     reentrantBlockedCount.incrementAndGet();
                 }
-                session.startMatch();
             }
         });
         bus.subscribe(GameEventType.MATCH_ENDED, matchEndEvents::add);
@@ -661,16 +664,14 @@ public final class AiMapTests {
                 : "中央通道 AI 应顺利脱困移动，当前位置=" + corRed.getPosition();
         assert corridorSpawned : "中央通道 AI 脱困后 PowerUpSpawner 应能正常刷新道具";
 
-        // 3. HardAiStrategy 隔墙不可达 P 点不锁死。
+        // 3. 左侧密闭 P 点 (100, 140) 比右侧敌人更近，首帧方向可区分可达性筛选与后续停滞解锁。
         List<String> sealedLines = new ArrayList<>();
         sealedLines.add("########################");
         for (int r = 1; r < 14; r++) {
-            if (r == 2) {
-                sealedLines.add("#......###.............#");
+            if (r == 2 || r == 4) {
+                sealedLines.add("####...................#");
             } else if (r == 3) {
-                sealedLines.add("#......#P#.............#");
-            } else if (r == 4) {
-                sealedLines.add("#......###.............#");
+                sealedLines.add("##P#...................#");
             } else if (r == 7) {
                 sealedLines.add("#.1.................2..#");
             } else {
@@ -690,11 +691,14 @@ public final class AiMapTests {
         sealedWorld.addTank(sealedBlue);
         sealedWorld.addTank(sealedRed);
         HardAiStrategy sealedHard = new HardAiStrategy(sealedMap);
-        for (int frame = 0; frame < 60; frame++) {
+        for (int frame = 0; frame < 120; frame++) {
             ControlCommand cmd = sealedHard.computeCommand(sealedRed, sealedWorld, dt);
+            if (frame == 0) {
+                assert cmd.getMoveVector().getX() > 0.0 : "首帧就应跳过左侧密闭补给点并向右追敌";
+            }
             sealedRed.setPosition(sealedRed.getPosition().add(cmd.getMoveVector().scale(GameConfig.TANK_MOVE_SPEED * dt)));
         }
-        assert sealedRed.getPosition().getX() > 260.0
+        assert sealedRed.getPosition().getX() > 400.0
                 : "隔墙不可达的 P 点不应锁死 HardAiStrategy，应转向追击右侧敌方，当前位置=" + sealedRed.getPosition();
 
         // 4. HardAiStrategy 跳弹缓存开火前复核：原缓存角因位移失效后不得射出无效弹道。
@@ -726,8 +730,12 @@ public final class AiMapTests {
         ControlCommand cachedCmd = cacheHard.computeCommand(cacheRed, cacheWorld, dt);
         assert cachedCmd.hasExplicitAimAngle() && !cachedCmd.isFiring() : "首帧应扫描缓存跳弹角并先转向";
         double cachedAngle = cachedCmd.getAimAngleRadians();
+        assert verifyAnalyticalOneBounceHit(wallMap, cacheRed.getPosition(), cacheBlue.getPosition(), cachedAngle)
+                : "缓存角必须能经一次反弹命中移动前的目标";
         // 模拟目标大幅位移使缓存角失效，并将炮塔直接对准旧缓存角，验证开火前复核拦截无效射击。
         cacheBlue.setPosition(Vector2D.of(300.0, 360.0));
+        assert !verifyAnalyticalOneBounceHit(wallMap, cacheRed.getPosition(), cacheBlue.getPosition(), cachedAngle)
+                : "目标移动后应已脱离原缓存角的反射弹道";
         cacheRed.setTurretAngle(cachedAngle);
         ControlCommand afterMoveCmd = cacheHard.computeCommand(cacheRed, cacheWorld, dt);
         assert !afterMoveCmd.isFiring() : "缓存跳弹角在目标位移后已偏离 20px 命中圆，开火前复核应拦截发射";
@@ -767,6 +775,133 @@ public final class AiMapTests {
         );
         assert customTileMap.toString().contains("tileSize=32")
                 : "自定义 tileSize=32 时 ArenaMap.toString() 应输出 tileSize=32，实际=" + customTileMap;
+    }
+
+    /**
+     * 固定困难 AI 的位置来模拟受阻，验证它持续追踪可达补给点，停滞满 2.5 秒后改追敌人。
+     */
+    private static void testSupplyStallTimeout() {
+        List<String> lines = createValidBaseLines();
+        lines.set(7, "#.1.....P............2.#");
+        ArenaMap map;
+        try {
+            map = TextMapLoader.parseLines("stalled_supply", "补给停滞测试图", lines);
+        } catch (MapParseException ex) {
+            throw new AssertionError("构造补给停滞地图失败", ex);
+        }
+        GameWorld world = new GameWorld();
+        Tank red = new Tank("ai-stalled", Team.RED, Vector2D.of(460.0, 300.0));
+        world.addTank(red);
+        world.addTank(new Tank("p1", Team.BLUE, map.getPlayerTwoSpawn()));
+        HardAiStrategy strategy = new HardAiStrategy(map);
+
+        // 左侧补给点与右侧敌人均可直达。只推进时间，不应用移动指令。
+        double step = GameConfig.FIXED_TIME_STEP;
+        for (int frame = 1; frame * step < 2.5; frame++) {
+            ControlCommand command = strategy.computeCommand(red, world, step);
+            assert command.getMoveVector().getX() < 0.0 : "停滞未满 2.5 秒应向左追踪补给点，帧=" + frame;
+        }
+        // 留出首次锁定与浮点累加误差所需的两个时间步。
+        for (int frame = 0; frame < 3; frame++) {
+            if (strategy.computeCommand(red, world, step).getMoveVector().getX() > 0.0) {
+                return;
+            }
+        }
+        throw new AssertionError("停滞满 2.5 秒后应解除补给锁定并向右追敌");
+    }
+
+    /**
+     * 验证两张官方地图中墙角短暂遮挡视线时，普通 AI 不会在追击与横移之间往返振荡。
+     */
+    private static void testCornerLineOfSight() {
+        TextMapLoader loader = new TextMapLoader(resolveProjectMapsDirectory());
+        try {
+            ArenaMap crossfire = loader.loadById("01_crossfire");
+            assertCornerNavigation(crossfire, Vector2D.of(140, 100), Vector2D.of(212, 184));
+            assertCornerNavigation(loader.loadById("02_ricochet_hall"), Vector2D.of(100, 300), Vector2D.of(125, 339));
+            assertSightLossDelay(crossfire);
+        } catch (MapParseException ex) {
+            throw new AssertionError("加载墙角视野测试地图失败", ex);
+        }
+    }
+
+    /**
+     * 按固定时间步验证连续遮挡 0.18 秒后恢复追击，视野恢复一帧即可清零遮挡计时。
+     *
+     * @param map 交叉火力地图
+     */
+    private static void assertSightLossDelay(ArenaMap map) {
+        GameWorld world = new GameWorld();
+        Tank blue = new Tank("p1", Team.BLUE, Vector2D.of(140, 100));
+        Vector2D visiblePosition = Vector2D.of(212, 184);
+        Vector2D blockedPosition = Vector2D.of(215, 184);
+        Tank red = new Tank("ai-delay", Team.RED, visiblePosition);
+        world.addTank(blue);
+        world.addTank(red);
+        NormalAiStrategy strategy = new NormalAiStrategy(map);
+        double step = GameConfig.FIXED_TIME_STEP;
+        ControlCommand strafe = strategy.computeCommand(red, world, step);
+
+        red.setPosition(blockedPosition);
+        red.setTurretAngle(blue.getPosition().subtract(red.getPosition()).angle());
+        ControlCommand chase = new NormalAiStrategy(map).computeCommand(red, world, step);
+        assert chase.getMoveDirection() != strafe.getMoveDirection() : "遮挡区的追击与横移方向应不同";
+        // 固定在遮挡区，60 帧/秒下第 11 帧才达到 0.18 秒。
+        for (int frame = 1; frame <= 10; frame++) {
+            ControlCommand command = strategy.computeCommand(red, world, step);
+            assert command.getMoveDirection() == strafe.getMoveDirection() : "连续遮挡第 " + frame + " 帧仍应横移";
+            assert !command.isFiring() : "连续遮挡第 " + frame + " 帧即使炮塔对准也不得开火";
+        }
+        ControlCommand sustainedLoss = strategy.computeCommand(red, world, step);
+        assert sustainedLoss.getMoveDirection() == chase.getMoveDirection() : "连续遮挡第 11 帧应恢复追击";
+
+        // 重新进入横移，两段各 8 帧的遮挡之间只恢复 1 帧视野。
+        for (int interval = 1; interval <= 2; interval++) {
+            red.setPosition(visiblePosition);
+            ControlCommand visible = strategy.computeCommand(red, world, step);
+            assert visible.getMoveDirection() == strafe.getMoveDirection() : "恢复视野时应横移";
+            red.setPosition(blockedPosition);
+            for (int frame = 1; frame <= 8; frame++) {
+                ControlCommand command = strategy.computeCommand(red, world, step);
+                assert command.getMoveDirection() == strafe.getMoveDirection()
+                        : "遮挡计时应重新开始，第 " + interval + " 段第 " + frame + " 帧仍应横移";
+            }
+        }
+    }
+
+    /**
+     * 连续模拟普通 AI 运动，逐帧检测停步、穿墙和两帧振荡，并检查最终位移。
+     *
+     * @param map 战术地图
+     * @param enemyPosition 静止敌人的位置
+     * @param startPosition 普通 AI 的初始位置
+     */
+    private static void assertCornerNavigation(ArenaMap map, Vector2D enemyPosition, Vector2D startPosition) {
+        GameWorld world = new GameWorld();
+        Tank red = new Tank("ai-corner", Team.RED, startPosition);
+        world.addTank(new Tank("p1", Team.BLUE, enemyPosition));
+        world.addTank(red);
+        NormalAiStrategy strategy = new NormalAiStrategy(map);
+        double step = GameConfig.FIXED_TIME_STEP;
+        Vector2D previous = startPosition;
+        int twoFrameOscillations = 0;
+        for (int frame = 0; frame < 180; frame++) {
+            ControlCommand command = strategy.computeCommand(red, world, step);
+            assert command.getMoveDirection().isMoving() : "起点 " + startPosition + " 第 " + (frame + 1) + " 帧停步";
+            Vector2D current = red.getPosition();
+            Vector2D next = current.add(command.getMoveVector().scale(GameConfig.TANK_MOVE_SPEED * step));
+            double wallDistance = minDistanceToWalls(map, next);
+            assert wallDistance >= GameConfig.TANK_RADIUS - 0.05
+                    : "起点 " + startPosition + " 第 " + (frame + 1) + " 帧穿墙，最小墙距=" + wallDistance;
+            if (next.distanceTo(previous) < 0.25 && next.distanceTo(current) > 0.5) {
+                twoFrameOscillations++;
+            }
+            previous = current;
+            red.setPosition(next);
+        }
+        assert twoFrameOscillations == 0 : "起点 " + startPosition + " 墙角两帧振荡次数=" + twoFrameOscillations;
+        assert red.getPosition().distanceTo(startPosition) > 50.0
+                : "墙角导航 180 帧后位移应超过 50 像素，起点=" + startPosition + "，终点=" + red.getPosition();
     }
 
     /**
