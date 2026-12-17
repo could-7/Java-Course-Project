@@ -92,9 +92,13 @@ public class Tank {
     /**
      * 设置炮塔朝向角度（弧度）。
      *
-     * @param turretAngle 新的炮塔朝向弧度
+     * @param turretAngle 新的炮塔朝向弧度，必须为有限数值
+     * @throws IllegalArgumentException 如果朝向角度为 {@code NaN} 或无穷大
      */
     public void setTurretAngle(double turretAngle) {
+        if (!Double.isFinite(turretAngle)) {
+            throw new IllegalArgumentException("炮塔朝向角度必须为有限数值");
+        }
         this.turretAngle = turretAngle;
     }
 
