@@ -15,6 +15,7 @@ import com.tankarena.event.GameEventListener;
 import com.tankarena.event.GameEventType;
 import com.tankarena.math.RectBounds;
 import com.tankarena.math.Vector2D;
+import com.tankarena.model.Bullet;
 import com.tankarena.model.Tank;
 import com.tankarena.model.Wall;
 
@@ -46,6 +47,7 @@ public final class EngineTests {
         testEventBusAndSnapshotSafety();
         testControllerAndWorldContracts();
         testWallStaticInvariantsAndCollision();
+        testBulletEntityBounceTrailAndLifecycle();
         System.out.println("[PASS] EngineTests 全部断言通过");
     }
 
@@ -321,5 +323,100 @@ public final class EngineTests {
             caughtInvalidDt = true;
         }
         assert caughtInvalidDt : "Wall.update 应拦截 NaN 时间步长";
+    }
+
+    /**
+     * 验证炮弹实体 {@link Bullet} 的跳弹反射、最大反弹次数销毁、TTL 寿命耗尽、有界尾迹队列与非法参数拦截。
+     */
+    private static void testBulletEntityBounceTrailAndLifecycle() {
+        Bullet bullet = new Bullet(
+                "bullet-1", "tank-1", Team.BLUE, Vector2D.of(100.0, 200.0), Vector2D.of(300.0, -150.0)
+        );
+        assert bullet.getOwnerId().equals("tank-1") : "发射者编号应为 tank-1";
+        assert bullet.getTeam() == Team.BLUE : "炮弹阵营应为蓝方";
+        assert bullet.getRemainingBounces() == GameConfig.BULLET_MAX_BOUNCES : "默认剩余反弹次数应为 4";
+        assert bullet.getBounceCount() == 0 : "初始已反弹次数应为 0";
+        assert Math.abs(bullet.getRemainingLifeSeconds() - GameConfig.BULLET_MAX_LIFETIME_SECONDS) < EPSILON
+                : "默认剩余存活时长应为 5 秒";
+        assert bullet.getTrailPoints().size() == 1 : "初始尾迹应包含发射点";
+
+        // 1. resetSpawnPosition 应同步更新位置与初始尾迹起点。
+        bullet.resetSpawnPosition(Vector2D.of(110.0, 200.0));
+        assert bullet.getPosition().equals(Vector2D.of(110.0, 200.0)) : "重置出膛坐标应更新位置";
+        assert bullet.getTrailPoints().equals(List.of(Vector2D.of(110.0, 200.0)))
+                : "重置出膛坐标应重置尾迹起点";
+
+        // 2. 连续执行 bounceX / bounceY / bounceCorner，验证速度翻转、计数变化与耗尽后销毁。
+        bullet.setPosition(Vector2D.of(140.0, 180.0));
+        assert bullet.bounceX() : "第 1 次反弹应存活";
+        assert bullet.getVelocity().equals(Vector2D.of(-300.0, -150.0)) : "bounceX 应仅翻转 vx";
+
+        bullet.setPosition(Vector2D.of(120.0, 150.0));
+        assert bullet.bounceY() : "第 2 次反弹应存活";
+        assert bullet.getVelocity().equals(Vector2D.of(-300.0, 150.0)) : "bounceY 应仅翻转 vy";
+
+        bullet.setPosition(Vector2D.of(100.0, 170.0));
+        assert bullet.bounceCorner() : "第 3 次反弹应存活";
+        assert bullet.getVelocity().equals(Vector2D.of(300.0, -150.0)) : "bounceCorner 应同时翻转 vx 与 vy";
+
+        bullet.setPosition(Vector2D.of(130.0, 140.0));
+        assert bullet.bounceX() && bullet.getRemainingBounces() == 0 && bullet.getBounceCount() == 4
+                : "第 4 次反弹后剩余反弹次数应归零且已反弹 4 次";
+
+        assert !bullet.bounceY() && !bullet.isActive() : "第 5 次撞墙应耗尽次数并自动销毁";
+
+        // 3. TTL 寿命扣减至 0 自动销毁，且非法时间步长抛出异常。
+        Bullet ttlBullet = new Bullet(
+                "bullet-ttl", "tank-2", Team.RED, Vector2D.of(200.0, 200.0), Vector2D.of(100.0, 0.0), 2, 1.0
+        );
+        ttlBullet.update(0.4);
+        assert ttlBullet.isActive() && Math.abs(ttlBullet.getRemainingLifeSeconds() - 0.6) < EPSILON
+                : "推进 0.4s 后应剩余 0.6s 且存活";
+        ttlBullet.update(0.6);
+        assert !ttlBullet.isActive() && ttlBullet.getRemainingLifeSeconds() == 0.0
+                : "寿命归零后应自动销毁";
+
+        // 4. 有界尾迹队列上限与不可变视图验证。
+        Bullet trailBullet = new Bullet(
+                "bullet-trail", "tank-1", Team.BLUE, Vector2D.of(50.0, 50.0), Vector2D.of(100.0, 0.0)
+        );
+        for (int i = 1; i <= GameConfig.BULLET_MAX_TRAIL_POINTS + 10; i++) {
+            trailBullet.recordTrailPoint(Vector2D.of(50.0 + i * 5.0, 50.0));
+        }
+        assert trailBullet.getTrailPoints().size() == GameConfig.BULLET_MAX_TRAIL_POINTS
+                : "历史尾迹点数不得超过 BULLET_MAX_TRAIL_POINTS";
+
+        boolean caughtUnmodifiableTrail = false;
+        try {
+            trailBullet.getTrailPoints().clear();
+        } catch (UnsupportedOperationException expected) {
+            caughtUnmodifiableTrail = true;
+        }
+        assert caughtUnmodifiableTrail : "getTrailPoints() 应返回不可变列表";
+
+        // 5. 非法构造参数拦截（空白发射者、零速度、负反弹次数、非正/NaN 存活时长）。
+        boolean caughtZeroVelocity = false;
+        try {
+            new Bullet("b-zero", "t1", Team.BLUE, Vector2D.of(10.0, 10.0), Vector2D.ZERO);
+        } catch (IllegalArgumentException expected) {
+            caughtZeroVelocity = true;
+        }
+        assert caughtZeroVelocity : "零速度创建炮弹应抛出 IllegalArgumentException";
+
+        boolean caughtNegBounces = false;
+        try {
+            new Bullet("b-neg", "t1", Team.BLUE, Vector2D.of(10.0, 10.0), Vector2D.of(10.0, 0.0), -1, 1.0);
+        } catch (IllegalArgumentException expected) {
+            caughtNegBounces = true;
+        }
+        assert caughtNegBounces : "负最大反弹次数应抛出 IllegalArgumentException";
+
+        boolean caughtNanLife = false;
+        try {
+            new Bullet("b-nan", "t1", Team.BLUE, Vector2D.of(10.0, 10.0), Vector2D.of(10.0, 0.0), 1, Double.NaN);
+        } catch (IllegalArgumentException expected) {
+            caughtNanLife = true;
+        }
+        assert caughtNanLife : "NaN 存活时长应抛出 IllegalArgumentException";
     }
 }
