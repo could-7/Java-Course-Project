@@ -24,7 +24,7 @@ import java.util.List;
 
 /**
  * 成员 A 负责的核心公共契约、领域实体与引擎模块单元测试套件。
- * 覆盖 {@code config}、{@code math}、{@code event}、{@code controller} 及 {@code model} 实体（{@code Wall}、{@code Bullet} 等）。
+ * 覆盖 {@code config}、{@code math}、{@code event}、{@code controller} 及 {@code model} 实体（{@code Wall}、{@code Bullet}、{@code Tank} 等）。
  */
 public final class EngineTests {
 
@@ -48,6 +48,7 @@ public final class EngineTests {
         testControllerAndWorldContracts();
         testWallStaticInvariantsAndCollision();
         testBulletEntityBounceTrailAndLifecycle();
+        testTankCombatTurretInterpolationAndLifecycle();
         System.out.println("[PASS] EngineTests 全部断言通过");
     }
 
@@ -490,5 +491,246 @@ public final class EngineTests {
             }
             assert caughtInvalidLife : "非法存活时长应抛出 IllegalArgumentException: " + invalidLife;
         }
+    }
+
+    /**
+     * 验证战斗坦克实体 {@link Tank} 的继承契约、血量与护盾、加速与三连发齐射、
+     * 跨 ±π 炮塔平滑插值、销毁后状态不变量以及非法参数拦截。
+     */
+    private static void testTankCombatTurretInterpolationAndLifecycle() {
+        PlayerController p1Controller = new PlayerController();
+        Tank blueTank = new Tank("tank-blue", Team.BLUE, Vector2D.of(200.0, 200.0), p1Controller);
+        Tank redTank = new Tank("tank-red", Team.RED, Vector2D.of(700.0, 200.0));
+        assert blueTank.getController() == p1Controller : "4 参构造应正确绑定控制器";
+        assert redTank.getController() == null : "3 参构造默认无控制器";
+        redTank.setController(p1Controller);
+        assert redTank.getController() == p1Controller : "setController 应支持动态替换控制器";
+        redTank.setController(null);
+
+        assert blueTank.getHealth() == GameConfig.TANK_DEFAULT_HEALTH : "坦克默认血量应为 3";
+        assert blueTank.getMaxHealth() == GameConfig.TANK_DEFAULT_HEALTH : "坦克最大血量应为 3";
+        assert Math.abs(blueTank.getHullAngle()) < EPSILON && Math.abs(blueTank.getTurretAngle()) < EPSILON
+                : "蓝方车体与炮塔默认朝右（0 弧度）";
+        assert Math.abs(Math.abs(redTank.getHullAngle()) - Math.PI) < EPSILON
+                && Math.abs(Math.abs(redTank.getTurretAngle()) - Math.PI) < EPSILON
+                : "红方车体与炮塔默认朝左（π 弧度）";
+        assert blueTank.isActive() && blueTank.canFire() : "新建坦克应处于存活且可开火状态";
+
+        // 1. 护盾上限（最多 MAX_SHIELD_CHARGES 层）与护盾抵挡伤害。
+        blueTank.addShieldCharge();
+        blueTank.addShieldCharge();
+        blueTank.addShieldCharge();
+        assert blueTank.getShieldCharges() == Tank.MAX_SHIELD_CHARGES && blueTank.hasShield()
+                : "护盾最多叠加至 MAX_SHIELD_CHARGES 层";
+        assert !blueTank.takeDamage(1) : "护盾抵挡时应返回 false";
+        assert blueTank.getShieldCharges() == 1 && blueTank.getHealth() == 3 : "护盾抵挡不应扣除生命值";
+        assert blueTank.getHitFlashProgress() == 1.0 : "受击瞬间闪白进度应为 1.0";
+        assert !blueTank.takeDamage(1) && !blueTank.hasShield() : "第 2 层护盾应抵挡第二次伤害";
+        assert blueTank.takeDamage(1) && blueTank.getHealth() == 2 : "无护盾后受击应扣 1 点血";
+
+        // 2. 加速倍率、刷新取较大值及到期恢复基础移速。
+        blueTank.activateSpeedBoost(3.0);
+        blueTank.activateSpeedBoost(1.0);
+        assert Math.abs(blueTank.getSpeedBoostRemainingSeconds() - 3.0) < EPSILON
+                : "重复激活加速应保留较长剩余时长";
+        assert Math.abs(blueTank.getCurrentMoveSpeed() - GameConfig.TANK_MOVE_SPEED * GameConfig.SPEED_BOOST_MULTIPLIER) < EPSILON
+                : "加速状态移速应提升 1.45 倍";
+        blueTank.update(3.1);
+        assert !blueTank.hasSpeedBoost() && Math.abs(blueTank.getCurrentMoveSpeed() - GameConfig.TANK_MOVE_SPEED) < EPSILON
+                : "加速到期后应恢复基础移速";
+        assert blueTank.getHitFlashProgress() == 0.0 : "闪白衰减完成后应归零";
+
+        // 3. 三连发 ±15° 齐射、炮口偏移、弹速、唯一编号、冷却、后坐力峰值与不可变列表验证。
+        blueTank.setTurretAngle(0.0);
+        blueTank.addTripleShotAmmo(1);
+        List<Bullet> tripleBullets = blueTank.fire();
+        assert tripleBullets.size() == 3 : "持有三连发弹药时应齐射 3 发炮弹";
+        assert blueTank.getTripleShotAmmo() == 0 : "三连发开火后应消耗 1 发强化弹药";
+        assert !blueTank.canFire()
+                && Math.abs(blueTank.getFireCooldownSeconds() - GameConfig.TANK_FIRE_COOLDOWN_SECONDS) < EPSILON
+                && Math.abs(blueTank.getRecoilOffset() - 6.0) < EPSILON
+                : "开火后应立即进入完整冷却并达到最大后坐力 6px";
+        assert blueTank.fire().isEmpty() : "冷却期内再次调用 fire() 应返回空列表";
+
+        Bullet centerBullet = tripleBullets.get(1);
+        assert centerBullet.getOwnerId().equals("tank-blue") && centerBullet.getTeam() == Team.BLUE
+                : "炮弹归属与阵营应与发射坦克一致";
+        assert Math.abs(centerBullet.getPosition().distanceTo(blueTank.getPosition()) - Tank.MUZZLE_OFFSET_PIXELS) < EPSILON
+                : "炮弹出膛点距坦克中心应等于 MUZZLE_OFFSET_PIXELS";
+        assert Math.abs(centerBullet.getVelocity().length() - GameConfig.BULLET_SPEED) < EPSILON
+                : "炮弹速度模长应等于 BULLET_SPEED";
+        assert Math.abs(centerBullet.getVelocity().angle()) < EPSILON : "居中炮弹角度应为 0 弧度";
+        assert !tripleBullets.get(0).getId().equals(centerBullet.getId())
+                && !centerBullet.getId().equals(tripleBullets.get(2).getId())
+                : "三发炮弹应拥有互不相同的唯一编号";
+        double spread = Math.abs(tripleBullets.get(2).getVelocity().angle() - tripleBullets.get(0).getVelocity().angle());
+        assert Math.abs(spread - GameConfig.TRIPLE_SHOT_SPREAD_RADIANS * 2.0) < 1e-4
+                : "三连发最外侧两发夹角应为 30 度";
+        boolean caughtUnmodifiableFire = false;
+        try {
+            tripleBullets.clear();
+        } catch (UnsupportedOperationException expected) {
+            caughtUnmodifiableFire = true;
+        }
+        assert caughtUnmodifiableFire : "fire() 应返回不可变炮弹列表";
+
+        blueTank.update(GameConfig.TANK_FIRE_COOLDOWN_SECONDS + 0.05);
+        assert blueTank.getRecoilOffset() == 0.0 : "冷却结束后后坐力应完全恢复为 0";
+        assert blueTank.canFire() && blueTank.fire().size() == 1 : "弹药耗尽且冷却结束后应恢复单发";
+
+        // 4. 跨 ±π 边界多步最短弧插值（双向）、步长钳制、180° 对向不振荡及无显式瞄准跟随移动。
+        blueTank.setTurretAngle(Math.toRadians(170.0));
+        blueTank.updateOrientation(ControlCommand.withAim(Direction.NONE, false, Math.toRadians(-170.0)), 0.02);
+        assert blueTank.getTurretAngle() < 0.0 && blueTank.getTurretAngle() > Math.toRadians(-180.0)
+                : "炮塔从 170° 转向 -170° 步进 0.24rad(≈13.75°) 应真实跨过 +π 进入负半区";
+        blueTank.updateOrientation(ControlCommand.withAim(Direction.NONE, false, Math.toRadians(-170.0)), 0.1);
+        assert Math.abs(blueTank.getTurretAngle() - Math.toRadians(-170.0)) < EPSILON
+                : "剩余角差小于最大步进时应精确钳制至目标角";
+
+        blueTank.setTurretAngle(0.0);
+        blueTank.updateOrientation(ControlCommand.withAim(Direction.NONE, false, Math.PI), 0.05);
+        assert Math.abs(blueTank.getTurretAngle()) > 0.5 : "180° 对向转向应单调推进不卡住";
+
+        // 5. 位移精确计算、车体朝向同步与履带相位累计。
+        Vector2D beforeMove = blueTank.getPosition();
+        double beforeTread = blueTank.getTreadPhase();
+        Vector2D expectedDisp = blueTank.computeDesiredDisplacement(
+                ControlCommand.of(Direction.UP_RIGHT, false), GameConfig.FIXED_TIME_STEP
+        );
+        double expectedStepLen = GameConfig.TANK_MOVE_SPEED * GameConfig.FIXED_TIME_STEP;
+        assert Math.abs(expectedDisp.length() - expectedStepLen) < EPSILON : "斜向期望位移应归一化";
+        blueTank.applyCommand(ControlCommand.of(Direction.UP_RIGHT, false), GameConfig.FIXED_TIME_STEP);
+        assert blueTank.getPosition().equals(beforeMove.add(expectedDisp)) : "applyCommand 位移应精确等于期望位移";
+        assert Math.abs(blueTank.getTreadPhase() - (beforeTread + expectedStepLen)) < EPSILON
+                : "履带相位增量应精确等于实际移动距离";
+        assert Math.abs(blueTank.getHullAngle() - expectedDisp.angle()) < EPSILON
+                : "移动后车体朝向应同步为移动方向角";
+
+        // 6. 散射弹药饱和加法防整数溢出。
+        Tank ammoTank = new Tank("tank-ammo", Team.BLUE, Vector2D.of(300.0, 300.0));
+        ammoTank.addTripleShotAmmo(Integer.MAX_VALUE);
+        ammoTank.addTripleShotAmmo(5);
+        assert ammoTank.getTripleShotAmmo() == Integer.MAX_VALUE : "散射弹药累加不得整数溢出为负数";
+
+        // 7. 销毁后状态清零（血量/护盾/加速/弹药）与所有状态变更方法保持惰性。
+        blueTank.activateSpeedBoost(5.0);
+        blueTank.addTripleShotAmmo(2);
+        assert blueTank.takeDamage(2) && blueTank.getHealth() == 0 && !blueTank.isActive()
+                : "血量归零应自动销毁坦克";
+        assert !blueTank.hasShield() && !blueTank.hasSpeedBoost() && blueTank.getTripleShotAmmo() == 0
+                && Math.abs(blueTank.getCurrentMoveSpeed() - GameConfig.TANK_MOVE_SPEED) < EPSILON
+                : "销毁后应同步清零护盾、加速与散射弹药增益";
+        assert !blueTank.takeDamage(1) && !blueTank.canFire() && blueTank.fire().isEmpty()
+                : "已销毁坦克再次受击/开火应保持惰性";
+
+        Vector2D deadPos = blueTank.getPosition();
+        double deadHull = blueTank.getHullAngle();
+        double deadTurret = blueTank.getTurretAngle();
+        double deadTread = blueTank.getTreadPhase();
+        blueTank.setPosition(Vector2D.of(1.0, 1.0));
+        blueTank.setHullAngle(1.0);
+        blueTank.setTurretAngle(1.0);
+        blueTank.advanceTreadPhase(20.0);
+        blueTank.addShieldCharge();
+        blueTank.activateSpeedBoost(5.0);
+        blueTank.addTripleShotAmmo(2);
+        blueTank.applyCommand(ControlCommand.of(Direction.LEFT, true), GameConfig.FIXED_TIME_STEP);
+        assert blueTank.getPosition().equals(deadPos)
+                && blueTank.getHullAngle() == deadHull
+                && blueTank.getTurretAngle() == deadTurret
+                && blueTank.getTreadPhase() == deadTread
+                && !blueTank.hasShield() && !blueTank.hasSpeedBoost() && blueTank.getTripleShotAmmo() == 0
+                : "已销毁坦克不应再被任意状态变更方法篡改";
+
+        // 直接调用 destroy() 同样应清零血量与全部增益。
+        redTank.addShieldCharge();
+        redTank.activateSpeedBoost(4.0);
+        redTank.destroy();
+        assert !redTank.isActive() && redTank.getHealth() == 0 && !redTank.hasShield() && !redTank.hasSpeedBoost()
+                : "直接调用 destroy() 应同步清零血量与所有增益";
+
+        // 8. 非法参数拦截（非有限角度/时间/加速时长/履带位移，非正伤害/弹药数/加速时长，负步长/履带位移）。
+        Tank guardTank = new Tank("tank-guard", Team.BLUE, Vector2D.of(400.0, 300.0));
+        for (double invalid : new double[]{Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY}) {
+            boolean caughtHull = false;
+            try {
+                guardTank.setHullAngle(invalid);
+            } catch (IllegalArgumentException expected) {
+                caughtHull = true;
+            }
+            assert caughtHull : "setHullAngle 应拦截非有限值: " + invalid;
+
+            boolean caughtTurret = false;
+            try {
+                guardTank.setTurretAngle(invalid);
+            } catch (IllegalArgumentException expected) {
+                caughtTurret = true;
+            }
+            assert caughtTurret : "setTurretAngle 应拦截非有限值: " + invalid;
+
+            boolean caughtUpdate = false;
+            try {
+                guardTank.update(invalid);
+            } catch (IllegalArgumentException expected) {
+                caughtUpdate = true;
+            }
+            assert caughtUpdate : "Tank.update 应拦截非有限步长: " + invalid;
+
+            boolean caughtBoost = false;
+            try {
+                guardTank.activateSpeedBoost(invalid);
+            } catch (IllegalArgumentException expected) {
+                caughtBoost = true;
+            }
+            assert caughtBoost : "activateSpeedBoost 应拦截非有限值: " + invalid;
+
+            boolean caughtTread = false;
+            try {
+                guardTank.advanceTreadPhase(invalid);
+            } catch (IllegalArgumentException expected) {
+                caughtTread = true;
+            }
+            assert caughtTread : "advanceTreadPhase 应拦截非有限值: " + invalid;
+        }
+
+        boolean caughtNegDt = false;
+        try {
+            guardTank.update(-0.01);
+        } catch (IllegalArgumentException expected) {
+            caughtNegDt = true;
+        }
+        assert caughtNegDt : "Tank.update 应拦截负时间步长";
+
+        boolean caughtZeroBoost = false;
+        try {
+            guardTank.activateSpeedBoost(0.0);
+        } catch (IllegalArgumentException expected) {
+            caughtZeroBoost = true;
+        }
+        assert caughtZeroBoost : "零加速时长应抛出 IllegalArgumentException";
+
+        boolean caughtNegTread = false;
+        try {
+            guardTank.advanceTreadPhase(-0.1);
+        } catch (IllegalArgumentException expected) {
+            caughtNegTread = true;
+        }
+        assert caughtNegTread : "负履带位移应抛出 IllegalArgumentException";
+
+        boolean caughtZeroDamage = false;
+        try {
+            guardTank.takeDamage(0);
+        } catch (IllegalArgumentException expected) {
+            caughtZeroDamage = true;
+        }
+        assert caughtZeroDamage : "非正伤害值应抛出 IllegalArgumentException";
+
+        boolean caughtZeroAmmo = false;
+        try {
+            guardTank.addTripleShotAmmo(0);
+        } catch (IllegalArgumentException expected) {
+            caughtZeroAmmo = true;
+        }
+        assert caughtZeroAmmo : "非正散射弹药数应抛出 IllegalArgumentException";
     }
 }
