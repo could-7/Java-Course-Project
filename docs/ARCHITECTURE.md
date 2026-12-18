@@ -207,11 +207,15 @@ classDiagram
         -Team team
         -Vector2D velocity
         -int remainingBounces
+        -int bounceCount
         -double remainingLifeSeconds
         -Deque~Vector2D~ trailPoints
-        +bounceX() void
-        +bounceY() void
+        +bounceX() boolean
+        +bounceY() boolean
+        +bounceCorner() boolean
+        +resetSpawnPosition(Vector2D safePosition) void
         +recordTrailPoint() void
+        +recordTrailPoint(Vector2D point) void
     }
 
     class PowerUp {
