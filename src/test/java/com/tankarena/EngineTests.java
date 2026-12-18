@@ -16,6 +16,7 @@ import com.tankarena.event.GameEventType;
 import com.tankarena.math.RectBounds;
 import com.tankarena.math.Vector2D;
 import com.tankarena.model.Tank;
+import com.tankarena.model.Wall;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -44,6 +45,7 @@ public final class EngineTests {
         testRectBoundsGeometry();
         testEventBusAndSnapshotSafety();
         testControllerAndWorldContracts();
+        testWallStaticInvariantsAndCollision();
         System.out.println("[PASS] EngineTests 全部断言通过");
     }
 
@@ -239,5 +241,85 @@ public final class EngineTests {
             }
             assert caughtInvalidAngle : "非法炮塔角度 " + invalidAngle + " 应抛出 IllegalArgumentException";
         }
+    }
+
+    /**
+     * 验证静态墙体实体 {@link Wall} 的几何属性、圆-矩形碰撞、静态不可破坏不变量及非法参数拦截。
+     */
+    private static void testWallStaticInvariantsAndCollision() {
+        RectBounds bounds = new RectBounds(40.0, 80.0, 40.0, 40.0);
+        Wall wall = new Wall("wall-1", bounds);
+
+        assert wall.getId().equals("wall-1") : "墙体编号应为 wall-1";
+        assert wall.getBounds().equals(bounds) : "墙体边界应与构造入参一致";
+        assert wall.getPosition().equals(Vector2D.of(60.0, 100.0)) : "墙体中心坐标应为 (60, 100)";
+        assert wall.isActive() : "新建墙体应处于存活状态";
+
+        wall.update(GameConfig.FIXED_TIME_STEP);
+        assert wall.getPosition().equals(Vector2D.of(60.0, 100.0)) && wall.isActive()
+                : "静态墙体 update 后位置与存活状态不应改变";
+
+        assert wall.intersectsCircle(Vector2D.of(85.0, 100.0), 5.0) : "相切圆应判定与墙体相交";
+        assert !wall.intersectsCircle(Vector2D.of(86.0, 100.0), 5.0) : "相离圆不应判定与墙体相交";
+
+        // 静态且不可破坏不变量：setPosition 与 destroy 必须抛出 UnsupportedOperationException。
+        boolean caughtMove = false;
+        try {
+            wall.setPosition(Vector2D.of(0.0, 0.0));
+        } catch (UnsupportedOperationException expected) {
+            caughtMove = true;
+        }
+        assert caughtMove && wall.getPosition().equals(Vector2D.of(60.0, 100.0))
+                : "Wall.setPosition 应抛出 UnsupportedOperationException 且不改变坐标";
+
+        boolean caughtDestroy = false;
+        try {
+            wall.destroy();
+        } catch (UnsupportedOperationException expected) {
+            caughtDestroy = true;
+        }
+        assert caughtDestroy && wall.isActive()
+                : "Wall.destroy 应抛出 UnsupportedOperationException 且保持 active";
+
+        // 非法构造与检测参数拦截（包含 maxX 溢出、非有限圆心、负半径与非有限步长）。
+        boolean caughtOverflow = false;
+        try {
+            new Wall("wall-overflow", new RectBounds(Double.MAX_VALUE, 0.0, Double.MAX_VALUE, 40.0));
+        } catch (IllegalArgumentException expected) {
+            caughtOverflow = true;
+        }
+        assert caughtOverflow : "右边界溢出为 Infinity 时应抛出 IllegalArgumentException";
+
+        boolean caughtZeroSize = false;
+        try {
+            new Wall("wall-zero", new RectBounds(0.0, 0.0, 0.0, 40.0));
+        } catch (IllegalArgumentException expected) {
+            caughtZeroSize = true;
+        }
+        assert caughtZeroSize : "零宽度墙体应抛出 IllegalArgumentException";
+
+        boolean caughtInvalidCenter = false;
+        try {
+            wall.intersectsCircle(Vector2D.of(Double.NaN, 100.0), 5.0);
+        } catch (IllegalArgumentException expected) {
+            caughtInvalidCenter = true;
+        }
+        assert caughtInvalidCenter : "NaN 圆心应抛出 IllegalArgumentException";
+
+        boolean caughtNegRadius = false;
+        try {
+            wall.intersectsCircle(Vector2D.of(60.0, 100.0), -1.0);
+        } catch (IllegalArgumentException expected) {
+            caughtNegRadius = true;
+        }
+        assert caughtNegRadius : "负半径应抛出 IllegalArgumentException";
+
+        boolean caughtInvalidDt = false;
+        try {
+            wall.update(Double.NaN);
+        } catch (IllegalArgumentException expected) {
+            caughtInvalidDt = true;
+        }
+        assert caughtInvalidDt : "Wall.update 应拦截 NaN 时间步长";
     }
 }

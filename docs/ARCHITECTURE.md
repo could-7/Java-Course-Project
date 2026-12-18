@@ -258,6 +258,7 @@ classDiagram
         +findTopRecords(int limit) List~ScoreRecord~
     }
 
+    GameEntity <|-- Wall
     GameEntity <|-- Tank
     GameEntity <|-- Bullet
     GameEntity <|-- PowerUp
