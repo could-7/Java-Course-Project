@@ -15,6 +15,9 @@ import java.util.Objects;
  */
 public final class Bullet extends GameEntity {
 
+    /** 尾迹点去重的最小相邻间距阈值（像素），避免重复记录重合点。 */
+    private static final double MIN_TRAIL_POINT_DISTANCE = 1e-4;
+
     /** 发射该炮弹的坦克编号。 */
     private final String ownerId;
 
@@ -70,7 +73,7 @@ public final class Bullet extends GameEntity {
      * @param maxBounces 最大允许反弹次数，不能为负数
      * @param maxLifetimeSeconds 最大存活时长（秒），必须为正有限数值
      * @throws NullPointerException 如果任一对象参数为 {@code null}
-     * @throws IllegalArgumentException 如果编号为空白或速度/次数/时长参数非法
+     * @throws IllegalArgumentException 如果编号为空白，或坐标、速度、次数、时长参数非法
      */
     public Bullet(
             String id,
@@ -129,9 +132,9 @@ public final class Bullet extends GameEntity {
 
     /**
      * 撞击竖直墙面时沿横轴执行镜像反射（翻转 {@code vx}），消耗一次反弹次数并记录折点。
-     * 若已无剩余反弹次数，则炮弹立即销毁。
+     * 若炮弹已销毁或已无剩余反弹次数，则立即销毁并返回 {@code false}。
      *
-     * @return 反弹后炮弹仍然存活返回 {@code true}，反弹次数耗尽被销毁返回 {@code false}
+     * @return 反弹后炮弹仍然存活返回 {@code true}，已销毁或反弹次数耗尽被销毁返回 {@code false}
      */
     public boolean bounceX() {
         return applyBounce(-velocity.getX(), velocity.getY());
@@ -139,9 +142,9 @@ public final class Bullet extends GameEntity {
 
     /**
      * 撞击水平墙面时沿纵轴执行镜像反射（翻转 {@code vy}），消耗一次反弹次数并记录折点。
-     * 若已无剩余反弹次数，则炮弹立即销毁。
+     * 若炮弹已销毁或已无剩余反弹次数，则立即销毁并返回 {@code false}。
      *
-     * @return 反弹后炮弹仍然存活返回 {@code true}，反弹次数耗尽被销毁返回 {@code false}
+     * @return 反弹后炮弹仍然存活返回 {@code true}，已销毁或反弹次数耗尽被销毁返回 {@code false}
      */
     public boolean bounceY() {
         return applyBounce(velocity.getX(), -velocity.getY());
@@ -149,35 +152,41 @@ public final class Bullet extends GameEntity {
 
     /**
      * 撞击严格 45 度墙角时同时翻转双轴速度，消耗一次反弹次数并记录折点。
+     * 若炮弹已销毁或已无剩余反弹次数，则立即销毁并返回 {@code false}。
      *
-     * @return 反弹后炮弹仍然存活返回 {@code true}，反弹次数耗尽被销毁返回 {@code false}
+     * @return 反弹后炮弹仍然存活返回 {@code true}，已销毁或反弹次数耗尽被销毁返回 {@code false}
      */
     public boolean bounceCorner() {
         return applyBounce(-velocity.getX(), -velocity.getY());
     }
 
     /**
-     * 将炮弹当前中心坐标追加到历史轨迹队尾，超出上限时淘汰最旧顶点。
+     * 将炮弹当前中心坐标追加到历史轨迹队尾，超出上限时淘汰最旧顶点；已销毁炮弹调用时无操作。
      */
     public void recordTrailPoint() {
         recordTrailPoint(position);
     }
 
     /**
-     * 修正出膛坐标并重置初始尾迹起点（用于贴墙开火时防止尾迹起点落在墙体内部）。
+     * 修正出膛坐标并重置初始尾迹起点（用于贴墙开火时防止尾迹起点落在墙体内部）；已销毁炮弹调用时忽略修改。
      *
      * @param safePosition 修正后的安全出膛坐标，不能为空且分量有限
      * @throws NullPointerException 如果坐标为 {@code null}
      * @throws IllegalArgumentException 如果坐标分量非有限
      */
     public void resetSpawnPosition(Vector2D safePosition) {
+        requireFinitePosition(safePosition, "安全出膛坐标");
+        if (!active) {
+            return;
+        }
         setPosition(safePosition);
         trailPoints.clear();
         trailPoints.addLast(safePosition);
     }
 
     /**
-     * 将指定轨迹顶点追加到历史队列尾部，超出 {@link GameConfig#BULLET_MAX_TRAIL_POINTS} 时移除最旧点。
+     * 将指定轨迹顶点追加到历史队列尾部，超出 {@link GameConfig#BULLET_MAX_TRAIL_POINTS} 时移除最旧点；
+     * 已销毁炮弹调用时仅校验参数合法性而不修改尾迹队列。
      *
      * @param point 待记录的轨迹顶点，不能为空且分量有限
      * @throws NullPointerException 如果轨迹点为 {@code null}
@@ -185,8 +194,11 @@ public final class Bullet extends GameEntity {
      */
     public void recordTrailPoint(Vector2D point) {
         requireFinitePosition(point, "炮弹轨迹点");
+        if (!active) {
+            return;
+        }
         Vector2D last = trailPoints.peekLast();
-        if (last != null && last.distanceTo(point) < 1e-4) {
+        if (last != null && last.distanceTo(point) < MIN_TRAIL_POINT_DISTANCE) {
             return;
         }
         while (trailPoints.size() >= GameConfig.BULLET_MAX_TRAIL_POINTS) {
@@ -259,11 +271,12 @@ public final class Bullet extends GameEntity {
     }
 
     /**
-     * 执行一次反弹的状态变更：先校验并扣减次数、更新速度与折点，耗尽时销毁炮弹。
+     * 执行一次反弹的状态变更：先记录撞击折点，再校验剩余反弹次数并在耗尽时销毁炮弹；
+     * 仍有余量时扣减剩余次数、累计已反弹次数并更新归正零值后的反射速度（消除 IEEE 754 {@code -0.0}）。
      *
      * @param newVx 反射后的横向速度分量
      * @param newVy 反射后的纵向速度分量
-     * @return 反弹后仍存活返回 {@code true}，次数耗尽被销毁返回 {@code false}
+     * @return 反弹后仍存活返回 {@code true}，已销毁或次数耗尽被销毁返回 {@code false}
      */
     private boolean applyBounce(double newVx, double newVy) {
         if (!active) {
@@ -276,7 +289,9 @@ public final class Bullet extends GameEntity {
         }
         remainingBounces--;
         bounceCount++;
-        velocity = Vector2D.of(newVx, newVy);
+        double normalizedVx = (newVx == 0.0) ? 0.0 : newVx;
+        double normalizedVy = (newVy == 0.0) ? 0.0 : newVy;
+        velocity = Vector2D.of(normalizedVx, normalizedVy);
         return true;
     }
 }
