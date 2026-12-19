@@ -190,16 +190,27 @@ classDiagram
         -Team team
         -int health
         -int maxHealth
+        -double hullAngle
         -double turretAngle
-        -double moveSpeed
-        -double fireCooldown
+        -double baseMoveSpeed
+        -double fireCooldownSeconds
         -int shieldCharges
-        -double speedBoostTimer
+        -double speedBoostTimerSeconds
         -int tripleShotAmmo
+        -double recoilOffset
+        -double hitFlashProgress
+        -double treadPhase
         -TankController controller
-        +applyCommand(ControlCommand cmd, double dt)
+        +applyCommand(ControlCommand cmd, double dt) void
+        +updateOrientation(ControlCommand cmd, double dt) void
+        +computeDesiredDisplacement(ControlCommand cmd, double dt) Vector2D
+        +advanceTreadPhase(double movedPixels) void
         +takeDamage(int amount) boolean
         +fire() List~Bullet~
+        +addShieldCharge() void
+        +activateSpeedBoost(double durationSeconds) void
+        +addTripleShotAmmo(int ammoCount) void
+        +destroy() void
     }
 
     class Bullet {
@@ -207,11 +218,15 @@ classDiagram
         -Team team
         -Vector2D velocity
         -int remainingBounces
+        -int bounceCount
         -double remainingLifeSeconds
         -Deque~Vector2D~ trailPoints
-        +bounceX() void
-        +bounceY() void
+        +bounceX() boolean
+        +bounceY() boolean
+        +bounceCorner() boolean
+        +resetSpawnPosition(Vector2D safePosition) void
         +recordTrailPoint() void
+        +recordTrailPoint(Vector2D point) void
     }
 
     class PowerUp {
@@ -258,6 +273,7 @@ classDiagram
         +findTopRecords(int limit) List~ScoreRecord~
     }
 
+    GameEntity <|-- Wall
     GameEntity <|-- Tank
     GameEntity <|-- Bullet
     GameEntity <|-- PowerUp
